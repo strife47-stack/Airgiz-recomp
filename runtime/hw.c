@@ -76,6 +76,7 @@ void psx_poll_cycles(CPU *c, uint32_t n) {
         }
     }
     cd_tick(now);
+    { extern void pad_tick(uint64_t); pad_tick(now); }
     psx_irq_check(c);
 }
 

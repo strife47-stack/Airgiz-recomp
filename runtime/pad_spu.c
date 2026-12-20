@@ -14,9 +14,21 @@ static uint8_t rx; static int rx_full;
 static int step, device;          /* position in the exchange, 1 = pad, 2 = none */
 static int irq_flag;
 static uint16_t latched;
+static int ack_pending; static uint64_t ack_at;
 
+void pad_tick(uint64_t now) {
+    if (ack_pending && now >= ack_at) {
+        ack_pending = 0;
+        if (ctrl & 0x1000) { irq_flag = 1; psx_raise_irq(7); }
+    }
+}
+
+#include <stdio.h>
+#include <stdlib.h>
+static int sio_dbg = -1;
 static void transfer(uint8_t tx) {
     int port = (ctrl >> 13) & 1, ack = 0;
+    if (sio_dbg < 0) sio_dbg = getenv("AIRGIZ_SIODBG") != NULL;
     uint8_t reply = 0xFF;
     if (step == 0) {
         device = (tx == 0x01 && port == 0) ? 1 : 2;
@@ -30,9 +42,11 @@ static void transfer(uint8_t tx) {
         default: reply = 0xFF; break;
         }
     }
+    if (sio_dbg) { static int n; if (n++ < 300) fprintf(stderr, "[sio] port%d step%d tx %02X -> %02X%s ctrl=%04X\n", port, step, tx, reply, ack ? " ack" : "", ctrl); }
     step = ack ? step + 1 : 0;
     rx = reply; rx_full = 1;
-    if (ack && (ctrl & 0x1000)) { irq_flag = 1; psx_raise_irq(7); }
+    /* the pad pulls /ACK low a few microseconds after the byte: interrupt then */
+    if (ack) { ack_pending = 1; ack_at = psx_now_ns() + 20000; }
 }
 
 uint32_t pad_read(int reg, int size) {
@@ -53,7 +67,7 @@ void pad_write(int reg, uint32_t v, int size) {
     case 0: transfer((uint8_t)v); break;
     case 8: mode = (uint16_t)v; break;
     case 10:
-        if (v & 0x40) { ctrl = 0; step = 0; rx_full = 0; irq_flag = 0; break; } /* reset */
+        if (v & 0x40) { ctrl = 0; step = 0; rx_full = 0; irq_flag = 0; ack_pending = 0; break; } /* reset */
         if (v & 0x10) irq_flag = 0;                                            /* acknowledge */
         if (!(v & 2)) step = 0;                                                /* deselected */
         ctrl = (uint16_t)(v & ~0x50u);
