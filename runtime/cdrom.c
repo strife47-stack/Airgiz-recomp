@@ -38,6 +38,7 @@ static void ack1(uint64_t d) { uint8_t s = stat; push(3, &s, 1, d); }
 
 static uint64_t sector_ns(void) { return (mode & 0x80) ? 13333333 / 2 : 13333333; } /* 150 / 75 sectors per second */
 
+uint32_t cd_last_read_start;
 static void command(uint8_t cmd) {
     if (psx_trace_hw) fprintf(stderr, "[cd] cmd %02X params %02X %02X %02X (%d)\n", cmd, params[0], params[1], params[2], nparams);
     uint8_t s = stat;
@@ -47,7 +48,7 @@ static void command(uint8_t cmd) {
         setloc_lba = (bcd2bin(params[0]) * 60 + bcd2bin(params[1])) * 75 + bcd2bin(params[2]) - 150;
         ack1(50000); break;
     case 0x03: case 0x06: case 0x1B:                                   /* Play/ReadN/ReadS */
-        read_lba = setloc_lba; reading = (cmd != 0x03);
+        read_lba = setloc_lba; reading = (cmd != 0x03); cd_last_read_start = setloc_lba;
         stat = (stat & ~0xE0) | (reading ? 0x20 : 0x80);
         ack1(50000); next_sector_ns = psx_now_ns() + sector_ns(); break;
     case 0x08: case 0x09:                                              /* Stop/Pause */

@@ -1,3 +1,4 @@
 # Game functions the runtime can take over (settings, fixes, enhancements).
 # module  address   hook function (int hook(CPU *c): return 1 to skip the original)
 TOP00     80021D88  airgiz_hook_play_movie
+EZ00      8001DBC8  airgiz_hook_syserror
