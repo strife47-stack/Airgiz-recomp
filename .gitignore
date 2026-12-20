@@ -13,3 +13,4 @@ build/
 build/
 *.mcd
 airgiz.ini
+__pycache__/
