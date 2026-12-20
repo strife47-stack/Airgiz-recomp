@@ -61,7 +61,7 @@ void psx_swr(CPU *c, uint32_t a, uint32_t v) {
 }
 
 /* Address -> recompiled function lookup (binary search in module table) */
-static PsxFn lookup(uint32_t addr) {
+PsxFn psx_lookup(uint32_t addr) {
     if (!psx_current) return NULL;
     uint32_t lo = 0, hi = psx_current->count;
     while (lo < hi) {
@@ -78,8 +78,14 @@ void psx_call(CPU *c, uint32_t addr) {
     if (addr == 0xC0) { psx_bios_c0(c); return; }
     extern int psx_bios_rom_call(CPU *c, uint32_t addr);
     if (psx_bios_rom_call(c, addr)) return;
-    PsxFn f = lookup(addr);
+    PsxFn f = psx_lookup(addr);
     if (f) { f(c); return; }
+    /* not recompiled (overlay loaded at run time, or missed): interpret it */
+    if ((addr & 3) == 0 && (addr & 0x1FFFFFFF) < 0x200000) {
+        extern void psx_interpret(CPU *c, uint32_t entry);
+        psx_interpret(c, addr);
+        return;
+    }
     fprintf(stderr, "[recomp] call to unknown address %08X (ra=%08X sp=%08X)\n", addr, c->r[31], c->r[29]);
     exit(1);
 }

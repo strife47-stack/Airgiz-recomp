@@ -41,6 +41,9 @@ Any SDL-supported gamepad works too.
 - `tools/mipsref.py` is a reference MIPS interpreter used to check the
   recompiler: it re-runs a function from a saved snapshot and diffs memory.
   `tools/snapshot_patch.py` wraps a recompiled function to save that snapshot.
+- `runtime/interp.c` is a fallback interpreter for code that isn't in the
+  program files: overlays the game loads into RAM at run time (practice
+  mode uses one) and anything the recompiler missed.
 - `tools/hooks.txt` lets runtime code take over game functions (e.g. the
   movie player, for the skip-movies setting).
 
