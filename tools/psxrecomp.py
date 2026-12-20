@@ -134,6 +134,9 @@ def discover(exe):
     # setjmp-style functions (first instruction: sw ra,0(a0)): the code right
     # after each call is resumed later by longjmp or the BIOS interrupt hook.
     setjmps = {a for a in funcs if exe.word(a) == 0xAC9F0000}
+    # BIOS setjmp stub: li t2,0xA0 / jr t2 / li t1,0x13
+    setjmps |= {a for a in funcs if exe.inside(a + 8) and exe.word(a) == 0x240A00A0
+                and exe.word(a + 4) == 0x01400008 and exe.word(a + 8) == 0x24090013}
     for a in range(exe.base, exe.end, 4):
         f = fields(exe.word(a))
         if f["op"] == 3 and ((a & 0xF0000000) | f["tgt"]) in setjmps:

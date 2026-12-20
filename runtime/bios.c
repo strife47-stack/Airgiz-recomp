@@ -169,6 +169,7 @@ void bios_pad_vblank(void) {
 
 /* ---------------------------------------------------------------- heap / events / files */
 static uint32_t heap_cur, heap_end;
+static uint32_t rand_seed = 1;
 static uint32_t events[64][3];   /* class, spec, status */
 static int nevents;
 static struct { uint32_t lba, size, pos; int used; } files[16];
@@ -195,7 +196,29 @@ static void printf_impl(CPU *c, uint32_t fmt_addr, int first_arg) {
 
 static void bios_a(CPU *c, uint32_t fn) {
     switch (fn) {
-    case 0x13: V0 = 0; break;                                   /* setjmp: unsupported path */
+    case 0x13: {                                                 /* setjmp(buf) */
+        wr32(A0, c->r[31]); wr32(A0 + 4, c->r[29]); wr32(A0 + 8, c->r[30]);
+        for (int i = 0; i < 8; i++) wr32(A0 + 12 + i * 4, c->r[16 + i]);
+        wr32(A0 + 44, c->r[28]);
+        V0 = 0; break;
+    }
+    case 0x14: {                                                 /* longjmp(buf, val) */
+        uint32_t buf = A0, val = A1 ? A1 : 1;
+        c->r[31] = rd32(buf); c->r[29] = rd32(buf + 4); c->r[30] = rd32(buf + 8);
+        for (int i = 0; i < 8; i++) c->r[16 + i] = rd32(buf + 12 + i * 4);
+        c->r[28] = rd32(buf + 44); V0 = val;
+        psx_call(c, c->r[31]);                                   /* resume after setjmp */
+        break;
+    }
+    case 0x15: strcat(str(A0), str(A1)); V0 = A0; break;
+    case 0x16: strncat(str(A0), str(A1), A2); V0 = A0; break;
+    case 0x18: V0 = (uint32_t)strncmp(str(A0), str(A1), A2); break;
+    case 0x1A: strncpy(str(A0), str(A1), A2); V0 = A0; break;
+    case 0x1E: { char *r = strchr(str(A0), (int)(A1 & 0xFF)); V0 = r ? A0 + (uint32_t)(r - str(A0)) : 0; break; }
+    case 0x2C: memmove(str(A0), str(A1), A2); V0 = A0; break;
+    case 0x2D: V0 = (uint32_t)memcmp(str(A0), str(A1), A2); break;
+    case 0x2F: rand_seed = rand_seed * 1103515245u + 12345u; V0 = (rand_seed >> 16) & 0x7FFF; break; /* rand */
+    case 0x30: rand_seed = A0; break;                            /* srand */
     case 0x17: V0 = (uint32_t)strcmp(str(A0), str(A1)); break;
     case 0x19: strcpy(str(A0), str(A1)); V0 = A0; break;
     case 0x1B: V0 = (uint32_t)strlen(str(A0)); break;
