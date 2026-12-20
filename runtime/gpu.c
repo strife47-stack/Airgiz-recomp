@@ -58,16 +58,8 @@ static void target_hires(void) {
 #else
 #include <unistd.h>
 #endif
-typedef struct { int x, y, r, g, b, u, v; } Vtx;
-enum { JOB_TRI, JOB_RECT, JOB_LINE };
-typedef struct {
-    uint8_t kind, textured, gouraud, semi, raw, depth;
-    Vtx v[3];                                   /* tri: 3 vertices; line: v[0], v[1] */
-    int clut_x, clut_y, tx, ty;
-    int x0, y0, w, h, u0, v0, r, g, b;          /* rect */
-    uint32_t c0, c1;                            /* line colors */
-    int da[4], tw[4], mset, mcheck, semi_mode;
-} Job;
+#include "gpu_jobs.h"
+#define HIRES_ON (S > 1 && (hires || gl_active))
 #define MAX_JOBS 32768
 static Job *jobs; static int njobs;
 static int nthreads = 1;
@@ -82,11 +74,20 @@ static void rect_pass(int x0, int y0, int w, int h, int u0, int v0, int clut_x, 
                       int r, int g, int b, int tex, int raw, int semi, int depth, int tx, int ty);
 static void line1(int x0, int y0, uint32_t c0, int x1, int y1, uint32_t c1, int gouraud, int semi);
 
+/* rows of native VRAM changed since the last GPU upload */
+int vram_dirty_y0 = 0, vram_dirty_y1 = 511;
+static void vram_dirty(int y, int h) {
+    if (h <= 0) return;
+    if (h >= 512 || y < 0 || y + h > 512) { vram_dirty_y0 = 0; vram_dirty_y1 = 511; return; }
+    if (y < vram_dirty_y0) vram_dirty_y0 = y;
+    if (y + h - 1 > vram_dirty_y1) vram_dirty_y1 = y + h - 1;
+}
 static Job *job_new(int kind) {
     extern void gpu_flush(void);
     if (njobs == MAX_JOBS) gpu_flush();
     Job *j = &jobs[njobs++];
     j->kind = (uint8_t)kind;
+    if (kind != JOB_SYNC) vram_dirty(da_y1, da_y2 - da_y1 + 1);
     j->da[0] = da_x1; j->da[1] = da_y1; j->da[2] = da_x2; j->da[3] = da_y2;
     j->tw[0] = tw_mask_x; j->tw[1] = tw_mask_y; j->tw[2] = tw_off_x; j->tw[3] = tw_off_y;
     j->mset = mask_set; j->mcheck = mask_check; j->semi_mode = tp_semi;
@@ -146,6 +147,7 @@ static void pool_init(void) {
 /* Render all queued hi-res draws (main thread takes band 0). */
 void gpu_flush(void) {
     if (!njobs) return;
+    if (gl_active) { gl_render_jobs(jobs, njobs); njobs = 0; return; }
     if (nthreads > 1) {
         pthread_mutex_lock(&job_mu);
         jobs_left = nthreads - 1; job_gen++;
@@ -168,6 +170,11 @@ void gpu_flush(void) {
 
 /* copy a native VRAM rectangle into the hi-res copy (nearest neighbour) */
 static void hires_sync(int x, int y, int w, int h) {
+    if (S > 1 && gl_active) {
+        Job *j = job_new(JOB_SYNC);
+        j->x0 = x; j->y0 = y; j->w = w; j->h = h;
+        return;
+    }
     if (S <= 1 || !hires) return;
     gpu_flush();
     for (int j = 0; j < h; j++) {
@@ -190,6 +197,7 @@ void gpu_apply_scale(void) {
     gpu_flush();
     pool_init();
     free(hires); hires = NULL; S = want;
+    if (S > 1 && gl_active) { vram_dirty(0, 512); gl_set_scale(S); return; }
     if (S > 1) {
         hires = malloc((size_t)1024 * S * 512 * S * 2);
         if (!hires) { S = 1; return; }
@@ -362,7 +370,7 @@ static void polygon(void) {
     target_native();
     triangle(v[0], v[1], v[2], tex, gouraud, semi, raw, clut_x, clut_y, depth, tx, ty);
     if (quad) triangle(v[1], v[2], v[3], tex, gouraud, semi, raw, clut_x, clut_y, depth, tx, ty);
-    if (S > 1 && hires) {
+    if (HIRES_ON) {
         for (int t = 0; t < (quad ? 2 : 1); t++) {
             Job *j = job_new(JOB_TRI);
             for (int i = 0; i < 3; i++) { j->v[i] = v[t + i]; j->v[i].x *= S; j->v[i].y *= S; }
@@ -391,7 +399,7 @@ static void rectangle(void) {
     gpu_draw_count++;
     target_native();
     rect_pass(x0, y0, w, h, u0, v0, clut_x, clut_y, r, g, b, tex, raw, semi, tp_depth, tp_x, tp_y);
-    if (S > 1 && hires) {
+    if (HIRES_ON) {
         Job *j = job_new(JOB_RECT);
         j->x0 = x0; j->y0 = y0; j->w = w; j->h = h; j->u0 = u0; j->v0 = v0; j->clut_x = clut_x; j->clut_y = clut_y;
         j->r = r; j->g = g; j->b = b; j->textured = (uint8_t)tex; j->raw = (uint8_t)raw; j->semi = (uint8_t)!!semi;
@@ -429,7 +437,7 @@ static void line(int x0, int y0, uint32_t c0, int x1, int y1, uint32_t c1, int g
     gpu_draw_count++;
     target_native();
     line1(x0, y0, c0, x1, y1, c1, gouraud, semi);
-    if (S > 1 && hires) {
+    if (HIRES_ON) {
         Job *j = job_new(JOB_LINE);
         j->v[0].x = x0 * S; j->v[0].y = y0 * S; j->v[1].x = x1 * S; j->v[1].y = y1 * S;
         j->c0 = c0; j->c1 = c1; j->gouraud = (uint8_t)!!gouraud; j->semi = (uint8_t)!!semi;
@@ -478,17 +486,21 @@ static void execute(void) {
     if (op >= 0x60 && op < 0x80) { rectangle(); return; }
     switch (op) {
     case 0x02: {                                /* fill (ignores draw area and mask) */
+        gpu_flush();
         uint16_t c = (uint16_t)(((cmd[0] >> 3) & 31) | ((cmd[0] >> 11) & 31) << 5 | ((cmd[0] >> 19) & 31) << 10);
         int x = cmd[1] & 0x3F0, y = (cmd[1] >> 16) & 0x1FF;
         int w = ((cmd[2] & 0x3FF) + 15) & ~15, h = (cmd[2] >> 16) & 0x1FF;
         for (int j = 0; j < h; j++) for (int i = 0; i < w; i++) gpu_vram[(y + j) & 511][(x + i) & 1023] = c;
+        vram_dirty(y, h);
         hires_sync(x, y, w, h);
         return;
     }
     case 0x80: {                                /* VRAM -> VRAM copy */
+        gpu_flush();
         int sx = cmd[1] & 0x3FF, sy = (cmd[1] >> 16) & 0x1FF, dx = cmd[2] & 0x3FF, dy = (cmd[2] >> 16) & 0x1FF;
         int w = ((cmd[3] & 0xFFFF) - 1) % 1024 + 1, h = (((cmd[3] >> 16) - 1) & 0x1FF) + 1;
         static uint16_t tmp[1024];
+        vram_dirty(dy, h);
         for (int j = 0; j < h; j++) {
             for (int i = 0; i < w; i++) tmp[i] = gpu_vram[(sy + j) & 511][(sx + i) & 1023];
             for (int i = 0; i < w; i++) {
@@ -497,8 +509,8 @@ static void execute(void) {
                 *p = tmp[i] | (uint16_t)(mask_set << 15);
             }
         }
-        if (S > 1 && hires) {                 /* copy the hi-res pixels too */
-            gpu_flush();
+        if (S > 1 && gl_active) hires_sync(dx, dy, w, h);
+        else if (S > 1 && hires) {            /* copy the hi-res pixels too */
             static uint16_t *row; static size_t rowcap;
             size_t need = (size_t)w * S;
             if (need > rowcap) { free(row); row = malloc(need * 2); rowcap = need; }
@@ -567,6 +579,7 @@ void gpu_gp0(uint32_t w) {
         xfer_x = cmd[1] & 0x3FF; xfer_y = (cmd[1] >> 16) & 0x1FF;
         xfer_w = ((cmd[2] & 0xFFFF) - 1) % 1024 + 1; xfer_h = (((cmd[2] >> 16) - 1) & 0x1FF) + 1;
         xfer_i = 0; xfer_dir = op < 0xC0 ? 1 : 2;
+        if (xfer_dir == 1) { gpu_flush(); vram_dirty(xfer_y, xfer_h); } /* draws so far must see the old texture data */
         return;
     }
     execute();
@@ -668,6 +681,19 @@ void gpu_frame_rgb(uint32_t *out, int *w_out, int *h_out) {
             }
         }
     }
+}
+
+/* For the GPU path: the display rectangle, if the hi-res copy should be shown. */
+int gpu_hires_display(int *dx, int *dy, int *dw, int *dh) {
+    static const int widths[] = {256, 320, 512, 640};
+    if (!(S > 1 && gl_active) || display_disabled || ((disp_mode >> 4) & 1)) return 0;
+    int w = (disp_mode & 0x40) ? 368 : widths[disp_mode & 3], h = (disp_mode & 4) ? 480 : 240;
+    int lines = (int)disp_y2 - (int)disp_y1;
+    if (disp_mode & 4) lines *= 2;
+    if (lines > 0 && lines < h) h = lines;
+    gpu_flush();
+    *dx = (int)disp_x; *dy = (int)disp_y; *dw = w; *dh = h;
+    return 1;
 }
 
 void gpu_dump_vram(const char *path) {

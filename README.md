@@ -26,6 +26,10 @@ Keyboard: arrows = D-pad, Z = ✕, X = ○, A = □, S = △, Q/W = L1/R1, E/R =
 Enter = Start, Backspace = Select, F11 / Alt+Enter = fullscreen, Esc = quit.
 Any SDL-supported gamepad works too.
 
+## Renderer
+
+Every draw is rendered at native 1x on the CPU, so the PS1's video memory stays exact for effects that read it back. When the resolution is above 1x, the same draws are queued and replayed at high resolution on the GPU (`runtime/gl.c`, OpenGL 3.3 core). The PS1 video memory is a 16-bit integer texture, and CLUT lookup, texture windows, blend modes and mask bits run in the shader. Only changed rows are re-uploaded. If OpenGL 3.3 is missing (or `AIRGIZ_NOGL=1` is set), it falls back to the multithreaded CPU high-res renderer.
+
 ## How it works
 
 - `tools/psxrecomp.py` translates each program's MIPS code into C. Real functions

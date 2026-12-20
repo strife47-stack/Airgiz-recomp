@@ -131,6 +131,12 @@ extern int gpu_scale, reverb_on;
 
 static SDL_Window *window;
 static SDL_Renderer *renderer;
+static SDL_GLContext glctx;
+static int use_gl;
+extern int gl_init(void);
+extern void gl_present(int, int, int, int, int, int, int, int, int, const uint32_t *, int, int, const uint32_t *);
+extern void gl_read_hires(int, int, int, int, uint32_t *);
+extern int gpu_hires_display(int *, int *, int *, int *);
 static SDL_Texture *texture, *overlay;
 static int tex_w, tex_h, tex_smooth = -1;
 static SDL_GameController *pads[2];
@@ -144,8 +150,10 @@ static void apply_display_settings(void) {
     reverb_on = s->reverb;
     audio_volume = s->volume;
     SDL_SetWindowFullscreen(window, s->fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
-    if (s->stretch) SDL_RenderSetLogicalSize(renderer, 0, 0);
-    else SDL_RenderSetLogicalSize(renderer, 960, 720);
+    if (renderer) {
+        if (s->stretch) SDL_RenderSetLogicalSize(renderer, 0, 0);
+        else SDL_RenderSetLogicalSize(renderer, 960, 720);
+    }
     if (tex_smooth != s->smooth && texture) { SDL_DestroyTexture(texture); texture = NULL; }
 }
 
@@ -190,12 +198,32 @@ void platform_init(void) {
         fprintf(stderr, "[platform] SDL init failed (%s), running headless\n", SDL_GetError());
         platform_headless = 1; return;
     }
-    window = SDL_CreateWindow("Ehrgeiz - God Bless the Ring   (F1: settings)", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                              960, 720, SDL_WINDOW_RESIZABLE);
-    renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED);
-    if (!window || !renderer) { fprintf(stderr, "[platform] no window: %s\n", SDL_GetError()); platform_headless = 1; return; }
-    overlay = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, 640, 480);
-    SDL_SetTextureBlendMode(overlay, SDL_BLENDMODE_BLEND);
+    const char *title = "Ehrgeiz - God Bless the Ring   (F1: settings)";
+    /* GPU renderer: OpenGL 3.3 core. Falls back to SDL's renderer (CPU drawing). */
+    if (!getenv("AIRGIZ_NOGL")) {
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+        SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+        window = SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 960, 720,
+                                  SDL_WINDOW_RESIZABLE | SDL_WINDOW_OPENGL);
+        if (window && (glctx = SDL_GL_CreateContext(window)) && gl_init()) {
+            use_gl = 1;
+            SDL_GL_SetSwapInterval(0);
+        } else {
+            fprintf(stderr, "[platform] OpenGL 3.3 unavailable (%s): using CPU drawing\n", SDL_GetError());
+            if (glctx) SDL_GL_DeleteContext(glctx);
+            if (window) SDL_DestroyWindow(window);
+            window = NULL; glctx = NULL;
+        }
+    }
+    if (!use_gl) {
+        window = SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 960, 720, SDL_WINDOW_RESIZABLE);
+        renderer = window ? SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED) : NULL;
+        if (!window || !renderer) { fprintf(stderr, "[platform] no window: %s\n", SDL_GetError()); platform_headless = 1; return; }
+        overlay = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, 640, 480);
+        SDL_SetTextureBlendMode(overlay, SDL_BLENDMODE_BLEND);
+    }
     open_pads();
     if (SDL_InitSubSystem(SDL_INIT_AUDIO) == 0) {
         SDL_AudioSpec want = {0}, have;
@@ -373,7 +401,26 @@ void platform_menushot(void) {
     }
 }
 
+static void render_gl(int with_menu) {
+    int ww, wh; SDL_GL_GetDrawableSize(window, &ww, &wh);
+    int dx, dy, dw, dh, w = 0, h = 0;
+    int hi = gpu_hires_display(&dx, &dy, &dw, &dh);
+    if (!hi) gpu_frame_rgb(frame_rgb, &w, &h);
+    if (with_menu) menu_draw();
+    gl_present(ww, wh, airgiz_settings.stretch, airgiz_settings.smooth, hi, dx, dy, dw, dh, frame_rgb, w, h, with_menu ? ov : NULL);
+    /* testing aid: AIRGIZ_SCREENSHOTS also works in GPU mode */
+    static const char *dir = (const char *)1; static int every = 60;
+    if (dir == (const char *)1) { dir = getenv("AIRGIZ_SCREENSHOTS"); if (getenv("AIRGIZ_SCREENSHOT_EVERY")) every = atoi(getenv("AIRGIZ_SCREENSHOT_EVERY")); }
+    if (dir && every > 0 && frames % (unsigned)every == 0) {
+        char path[512]; snprintf(path, sizeof path, "%s/frame_%05u.ppm", dir, frames);
+        if (hi) { extern int gpu_scale; int sc = gpu_scale; gl_read_hires(dx, dy, dw, dh, frame_rgb); save_ppm(path, frame_rgb, dw * sc, dh * sc); }
+        else save_ppm(path, frame_rgb, w, h);
+    }
+    SDL_GL_SwapWindow(window);
+}
+
 static void render(int with_menu) {
+    if (use_gl) { render_gl(with_menu); return; }
     int w, h; gpu_frame_rgb(frame_rgb, &w, &h);
     if (!texture || w != tex_w || h != tex_h || tex_smooth != airgiz_settings.smooth) {
         if (texture) SDL_DestroyTexture(texture);
@@ -430,7 +477,7 @@ static void sdl_present(void) {
         }
         key_buttons = 0;
     }
-    pad_buttons[0] = key_buttons | gamepad_bits(pads[0]) | (airgiz_settings.player2 ? 0 : gamepad_bits(pads[1]));
+    pad_buttons[0] = key_buttons | gamepad_bits(pads[0]) | (airgiz_settings.player2 ? 0 : gamepad_bits(pads[1])) | scripted_buttons();
     pad_buttons[1] = airgiz_settings.player2 ? gamepad_bits(pads[1]) : 0;
     { extern int pad_connected[2]; pad_connected[1] = airgiz_settings.player2 && pads[1] != NULL; }
     render(0);

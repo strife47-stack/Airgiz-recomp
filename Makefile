@@ -22,7 +22,7 @@ WIN_CC = x86_64-w64-mingw32-gcc
 WIN_OBJ = $(patsubst %.c,build/win/%.o,$(RT_SRC) $(GEN_SRC))
 windows: build/win/airgiz.exe
 build/win/airgiz.exe: $(WIN_OBJ)
-	$(WIN_CC) -o $@ $^ -L$(SDL_WIN)/lib -lmingw32 -lSDL2main -lSDL2 -static-libgcc -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic
+	$(WIN_CC) -o $@ $^ -L$(SDL_WIN)/lib -lmingw32 -lSDL2main -lSDL2 -lopengl32 -static-libgcc -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic
 	cp $(SDL_WIN)/bin/SDL2.dll build/win/
 build/win/gen/%.o: gen/%.c
 	@mkdir -p $(dir $@)
