@@ -32,6 +32,10 @@ class Mem:
         b, o = self.buf(a); b[o:o + n] = (v & ((1 << (8 * n)) - 1)).to_bytes(n, "little")
 
 
+import os
+TRACE = open(os.environ["REF_JTRACE"], "w") if os.environ.get("REF_JTRACE") else None
+
+
 def run(cpu_bytes, mem, entry, max_steps=50_000_000):
     regs = list(struct.unpack_from("<32I", cpu_bytes, 0))
     hi, lo = struct.unpack_from("<2I", cpu_bytes, 128)
@@ -60,7 +64,9 @@ def run(cpu_bytes, mem, entry, max_steps=50_000_000):
             elif fn == 4: wr = (rd, R[rt] << (R[rs] & 31))
             elif fn == 6: wr = (rd, R[rt] >> (R[rs] & 31))
             elif fn == 7: wr = (rd, s32(R[rt]) >> (R[rs] & 31))
-            elif fn == 8: npc = R[rs]
+            elif fn == 8:
+                npc = R[rs]
+                if rs != 31 and TRACE: print("J %08X" % R[rs], file=TRACE)
             elif fn == 9: wr = (rd, cur_pc + 8); npc = R[rs]
             elif fn == 16: wr = (rd, hi)
             elif fn == 17: hi = R[rs]
@@ -145,7 +151,10 @@ def main():
     cpu_in, ram_in, scr_in, ram_out, entry = sys.argv[1:6]
     mem = Mem(open(ram_in, "rb").read(), open(scr_in, "rb").read())
     regs, steps = run(open(cpu_in, "rb").read(), mem, int(entry, 16))
-    print(f"reference: {steps} instructions, v0={regs[2]:08X}")
+    print(f"reference: {steps} instructions, v0={regs[2]:08X} s1={regs[17]:08X} sp={regs[29]:08X}")
+    if len(sys.argv) > 6:
+        out = struct.unpack_from("<32I", open(sys.argv[6], "rb").read(), 0)
+        print(f"recompiled: v0={out[2]:08X} s1={out[17]:08X} sp={out[29]:08X}")
     got = open(ram_out, "rb").read()
     diffs = [a for a in range(0, len(got), 4) if got[a:a + 4] != mem.ram[a:a + 4]]
     print(f"{len(diffs)} differing words")

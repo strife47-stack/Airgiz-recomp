@@ -11,17 +11,21 @@
 void hw_init(void);
 void psx_run(CPU *c, const char *first);
 extern int psx_trace_hw, psx_trace_bios;
+#include "settings.h"
+AirgizSettings airgiz_settings = { .play_movies = 0 };
 
 int main(int argc, char **argv) {
     const char *bin = NULL;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--trace-hw")) psx_trace_hw = 1;
         else if (!strcmp(argv[i], "--trace-bios")) psx_trace_bios = 1;
+        else if (!strcmp(argv[i], "--movies")) airgiz_settings.play_movies = 1;
         else if (!strcmp(argv[i], "--headless")) { extern int platform_headless; platform_headless = 1; }
         else if (!strcmp(argv[i], "--stats")) { extern int psx_stats; psx_stats = 1; }
         else if (!strcmp(argv[i], "--fast")) { extern int psx_unthrottled; psx_unthrottled = 1; }
         else bin = argv[i];
     }
+    { extern int psx_jtrace; if (getenv("AIRGIZ_JTRACE")) psx_jtrace = 1; }
     if (!bin) { fprintf(stderr, "usage: %s [--trace-hw] [--trace-bios] \"Ehrgeiz - God Bless the Ring (USA).bin\"\n", argv[0]); return 1; }
     if (!disc_open(bin)) { perror(bin); return 1; }
 

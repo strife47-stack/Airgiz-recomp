@@ -14,8 +14,8 @@ committed or shared.
 |---|---|---|
 | 1 | Recompiler (`tools/psxrecomp.py`): all 6 programs → C, incl. load-delay-slot semantics | ✅ |
 | 2 | BIOS, interrupts + vsync, timers, DMA, CD-ROM, virtual clock paced to 60 Hz | ✅ |
-| 3 | Software GPU renderer (native res), GTE, SDL2 window, keyboard + gamepad | ✅ logos and main menu render |
-| 3 | MDEC movie decoder | ⚠️ decodes, but the intro movie stalls: the stream player gets frames before all their sectors arrive (known bug, next up) |
+| 3 | Software GPU renderer (native res), GTE, SDL2 window, keyboard + gamepad (BIOS pads and the SIO port) | ✅ menus and 3D fights run; fight → game over → menu loop works |
+| 3 | MDEC movie decoder | ⚠️ decodes, but intro movies stall (stream timing bug); movies are skipped by default (`--movies` to try them) |
 | 4 | Audio: SPU, XA music | ⏳ |
 | 5 | Settings menu: resolution scaling, window/fullscreen, filtering, frame limit, volume, controls | ⏳ |
 | 6 | Game patches: widescreen, 60fps | ⏳ |
@@ -40,6 +40,9 @@ Any SDL-supported gamepad works too.
   input, headless screenshots).
 - `tools/mipsref.py` is a reference MIPS interpreter used to check the
   recompiler: it re-runs a function from a saved snapshot and diffs memory.
+  `tools/snapshot_patch.py` wraps a recompiled function to save that snapshot.
+- `tools/hooks.txt` lets runtime code take over game functions (e.g. the
+  movie player, for the skip-movies setting).
 
 ## Building
 

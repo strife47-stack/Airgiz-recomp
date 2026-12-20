@@ -1,17 +1,69 @@
-/* Controller port and SPU placeholders. Pads report "no controller" until
- * phase 2b adds SDL input; the SPU accepts writes until phase 4. */
+/* Controller port (SIO0) at the hardware level, plus SPU register storage.
+ *
+ * A digital pad answers the standard exchange:
+ *   host 01 -> FF (ack), 42 -> 41 (ack), 00 -> 5A (ack), 00 -> buttons lo (ack),
+ *   00 -> buttons hi (no ack: end).
+ * Port 2 and memory cards (0x81) answer FF without ack = nothing connected. */
 #include "gpu.h"
 #include <string.h>
 
-static uint16_t spu_regs[0x200];
+extern uint16_t pad_buttons[2];
+
+static uint16_t ctrl, mode, baud;
+static uint8_t rx; static int rx_full;
+static int step, device;          /* position in the exchange, 1 = pad, 2 = none */
+static int irq_flag;
+static uint16_t latched;
+
+static void transfer(uint8_t tx) {
+    int port = (ctrl >> 13) & 1, ack = 0;
+    uint8_t reply = 0xFF;
+    if (step == 0) {
+        device = (tx == 0x01 && port == 0) ? 1 : 2;
+        if (device == 1) { ack = 1; latched = (uint16_t)~pad_buttons[0]; }
+    } else if (device == 1) {
+        switch (step) {
+        case 1: reply = 0x41; ack = 1; break;
+        case 2: reply = 0x5A; ack = 1; break;
+        case 3: reply = (uint8_t)latched; ack = 1; break;
+        case 4: reply = (uint8_t)(latched >> 8); ack = 0; break;
+        default: reply = 0xFF; break;
+        }
+    }
+    step = ack ? step + 1 : 0;
+    rx = reply; rx_full = 1;
+    if (ack && (ctrl & 0x1000)) { irq_flag = 1; psx_raise_irq(7); }
+}
 
 uint32_t pad_read(int reg, int size) {
     (void)size;
-    if (reg == 0) return 0xFF;            /* RX data: nothing connected */
-    if (reg == 4) return 0x0005;          /* STAT: TX ready, TX done */
+    switch (reg) {
+    case 0: { uint8_t v = rx_full ? rx : 0xFF; rx_full = 0; return v; }
+    case 4: return 0x0005 | (rx_full ? 2 : 0) | (irq_flag ? 0x200 : 0);   /* TX ready+done, RX, IRQ */
+    case 8: return mode;
+    case 10: return ctrl;
+    case 14: return baud;
+    }
     return 0;
 }
-void pad_write(int reg, uint32_t v, int size) { (void)reg; (void)v; (void)size; }
+
+void pad_write(int reg, uint32_t v, int size) {
+    (void)size;
+    switch (reg) {
+    case 0: transfer((uint8_t)v); break;
+    case 8: mode = (uint16_t)v; break;
+    case 10:
+        if (v & 0x40) { ctrl = 0; step = 0; rx_full = 0; irq_flag = 0; break; } /* reset */
+        if (v & 0x10) irq_flag = 0;                                            /* acknowledge */
+        if (!(v & 2)) step = 0;                                                /* deselected */
+        ctrl = (uint16_t)(v & ~0x50u);
+        break;
+    case 14: baud = (uint16_t)v; break;
+    }
+}
+
+/* ---------------------------------------------------------------- SPU */
+static uint16_t spu_regs[0x200];
 
 uint32_t spu_read(uint32_t addr, int size) {
     uint32_t i = ((addr & 0x3FF) >> 1) & 0x1FF;

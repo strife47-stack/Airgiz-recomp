@@ -304,6 +304,7 @@ class Gen:
         exe = self.exe
         seen, work, labels, tables = set(), [start] + list(entries), set(entries), {}
         self.ext = set()
+        slots = set()   # delay slots: covered, but still explorable as targets
         while work:
             a = work.pop()
             while start <= a < limit and a not in seen:
@@ -311,7 +312,7 @@ class Gen:
                 i = exe.word(a)
                 f = fields(i)
                 if is_branch(i):
-                    seen.add(a + 4)
+                    slots.add(a + 4)
                     op = f["op"]
                     if op in (4, 5, 6, 7, 1):
                         t = (a + 4 + (f["simm"] << 2)) & 0xFFFFFFFF
@@ -344,7 +345,17 @@ class Gen:
                 if self.simple_known(i) is False:
                     break
                 a += 4
-        end = max(seen) + 4 if seen else start + 4
+        # sequential flow that runs past the end lands in the next function:
+        # that address must be enterable
+        for a in seen:
+            i = exe.word(a)
+            nxt = a + 8 if is_branch(i) else a + 4
+            f = fields(i)
+            stops = (f["op"] == 2) or (f["op"] == 0 and f["fn"] == 8)
+            if not stops and nxt >= limit and exe.inside(nxt):
+                self.ext.add(nxt)
+        covered = seen | slots
+        end = max(covered) + 4 if covered else start + 4
         return end, labels, tables
 
     def simple_known(self, i):
@@ -385,6 +396,7 @@ class Gen:
                 self.apply_after |= set(targets)
         name = self.fname(start)
         out = []
+        hook = HOOKS.get((self.mod, start))
         if entries:
             out.append(f"static void {name}_body(CPU *c, uint32_t entry) {{")
             out.append("    uint32_t t;")
@@ -392,6 +404,9 @@ class Gen:
             out.append("    switch (entry) { " + " ".join(f"case 0x{e:08X}: goto L_{e:08X};" for e in entries) + " default: break; }")
         else:
             out += [f"void {name}(CPU *c) {{", "    uint32_t t;", "    (void)t;"]
+        if hook:
+            out.append(f"    if (entry_is_start_{'yes' if entries else 'no'} && {hook}(c)) return;"
+                       .replace("entry_is_start_yes", f"entry == 0x{start:08X}").replace("entry_is_start_no && ", ""))
         a = start
         while a < end:
             i = exe.word(a)
@@ -400,7 +415,12 @@ class Gen:
             if is_branch(i) and a + 4 < end:
                 out += ["    " + s for s in self.branch(a, i, start, end, labels)]
                 if (a + 4) in labels:  # delay slot itself is a target
-                    out.append(f"    goto L_{a + 8:08X};" if (a + 8) in labels else "    return;")
+                    # branch not taken: continue after the delay slot
+                    if a + 8 < end:
+                        labels.add(a + 8)
+                        out.append(f"    goto L_{a + 8:08X};")
+                    else:
+                        out.append(f"    psx_fallthrough(c, 0x{a + 8:08X}); return;")
                     out.append(f"L_{a + 4:08X}:;")
                     d, n2 = exe.word(a + 4), exe.word(a + 8) if a + 8 < end else 0
                     if a + 12 <= end and not is_branch(n2) and (a + 8) not in self.apply_after and load_delay_hazard(d, n2):
@@ -515,7 +535,21 @@ class Gen:
 
 
 
+HOOKS = {}
+
+
+def load_hooks():
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hooks.txt")
+    if not os.path.exists(path):
+        return
+    for line in open(path):
+        parts = line.split("#")[0].split()
+        if len(parts) == 3:
+            HOOKS[(parts[0], int(parts[1], 16))] = parts[2]
+
+
 def main():
+    load_hooks()
     if len(sys.argv) != 4:
         print(__doc__)
         sys.exit(1)

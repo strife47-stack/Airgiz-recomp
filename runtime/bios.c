@@ -32,6 +32,9 @@ static uint32_t intrp[4];                  /* SysEnqIntRP chains, by priority */
 static void run_handler(CPU *c, uint32_t fn) { psx_call(c, fn); }
 
 void psx_irq_check(CPU *c) {
+    if (in_irq && psx_irq_line() && (getenv("AIRGIZ_IRQDBG") && *getenv("AIRGIZ_IRQDBG"))) {
+        static int n; if (n++ % 50000 == 0) fprintf(stderr, "[irq] pending while already in handler\n");
+    }
     if (in_irq || !psx_irq_line()) return;
     uint32_t sr = c->cop0[12];
     if (!(sr & 1) || !(sr & 0x400)) {      /* interrupts disabled */
@@ -133,6 +136,11 @@ void psx_run(CPU *c, const char *first) {
     }
     if (!exec_module) { fprintf(stderr, "[bios] no recompiled code for this program\n"); exit(1); }
     psx_current = exec_module;
+    /* a new program starts with a clean interrupt state (Exec may have been
+     * called from inside a handler, whose stack frame is now gone) */
+    in_irq = 0; custom_exit = 0;
+    memset(intrp, 0, sizeof intrp);
+    c->cop0[12] = 0; c->pend_r = 0;
     memset(c->r, 0, sizeof c->r);
     c->r[28] = exec_gp; c->r[29] = exec_sp; c->r[30] = exec_sp; c->r[31] = 0;
     fprintf(stderr, "[bios] starting %s at %08X\n", exec_module->name, exec_entry);

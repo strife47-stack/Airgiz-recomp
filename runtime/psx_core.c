@@ -80,10 +80,11 @@ void psx_call(CPU *c, uint32_t addr) {
     if (psx_bios_rom_call(c, addr)) return;
     PsxFn f = lookup(addr);
     if (f) { f(c); return; }
-    fprintf(stderr, "[recomp] call to unknown address %08X (ra=%08X)\n", addr, c->r[31]);
+    fprintf(stderr, "[recomp] call to unknown address %08X (ra=%08X sp=%08X)\n", addr, c->r[31], c->r[29]);
     exit(1);
 }
-void psx_jump(CPU *c, uint32_t addr) { psx_call(c, addr); }
+int psx_jtrace;
+void psx_jump(CPU *c, uint32_t addr) { if (psx_jtrace) fprintf(stderr, "J %08X\n", addr); psx_call(c, addr); }
 void psx_fallthrough(CPU *c, uint32_t addr) { psx_call(c, addr); }
 void psx_bad(CPU *c, uint32_t pc, uint32_t insn) {
     (void)c;

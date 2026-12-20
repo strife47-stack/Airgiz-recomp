@@ -96,3 +96,6 @@ static inline void psx_loop(CPU *c, int cycles) {
 void psx_bios_a0(CPU *c);
 void psx_bios_b0(CPU *c);
 void psx_bios_c0(CPU *c);
+
+/* Hooks: runtime code that can take over game functions (tools/hooks.txt) */
+int airgiz_hook_play_movie(CPU *c);
