@@ -26,7 +26,17 @@ int main(int argc, char **argv) {
         else bin = argv[i];
     }
     { extern int psx_jtrace; if (getenv("AIRGIZ_JTRACE")) psx_jtrace = 1; }
-    if (!bin) { fprintf(stderr, "usage: %s [--trace-hw] [--trace-bios] \"Ehrgeiz - God Bless the Ring (USA).bin\"\n", argv[0]); return 1; }
+    /* No argument: look for the disc image next to the program */
+    static char found[1024];
+    if (!bin) {
+        extern int platform_find_disc(char *out, int n);
+        if (platform_find_disc(found, sizeof found)) bin = found;
+    }
+    if (!bin) {
+        extern void platform_error(const char *msg);
+        platform_error("Put \"Ehrgeiz - God Bless the Ring (USA).bin\" in the same folder as airgiz.exe,\n"
+                       "or drag the .bin file onto airgiz.exe.");
+        fprintf(stderr, "usage: %s [--trace-hw] [--trace-bios] \"Ehrgeiz - God Bless the Ring (USA).bin\"\n", argv[0]); return 1; }
     if (!disc_open(bin)) { perror(bin); return 1; }
 
     /* SYSTEM.CNF names the boot program */

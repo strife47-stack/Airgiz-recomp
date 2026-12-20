@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <dirent.h>
 #ifndef AIRGIZ_NO_SDL
 #include <SDL.h>
 #endif
@@ -166,6 +167,38 @@ static void sdl_present(void) {
 void platform_init(void) { platform_headless = 1; }
 static void sdl_present(void) {}
 #endif
+
+/* Find a .bin disc image in the program's folder (or the current folder). */
+int platform_find_disc(char *out, int n) {
+    const char *dirs[2] = {".", NULL};
+#ifndef AIRGIZ_NO_SDL
+    char *base = SDL_GetBasePath();
+    dirs[1] = base;
+#endif
+    for (int d = 1; d >= 0; d--) {
+        if (!dirs[d]) continue;
+        DIR *dir = opendir(dirs[d]);
+        if (!dir) continue;
+        struct dirent *e;
+        while ((e = readdir(dir))) {
+            size_t l = strlen(e->d_name);
+            if (l > 4 && (!strcmp(e->d_name + l - 4, ".bin") || !strcmp(e->d_name + l - 4, ".BIN"))) {
+                snprintf(out, (size_t)n, "%s%s%s", dirs[d], (d == 1) ? "" : "/", e->d_name);
+                closedir(dir);
+                return 1;
+            }
+        }
+        closedir(dir);
+    }
+    return 0;
+}
+
+void platform_error(const char *msg) {
+    fprintf(stderr, "%s\n", msg);
+#ifndef AIRGIZ_NO_SDL
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Ehrgeiz", msg, NULL);
+#endif
+}
 
 void platform_present(void) {
     frames++;

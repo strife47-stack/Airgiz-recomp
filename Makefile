@@ -17,6 +17,20 @@ OBJ = $(patsubst %.c,build/%.o,$(RT_SRC) $(GEN_SRC))
 build/airgiz: $(OBJ)
 	$(CC) -o $@ $^ $(LDFLAGS)
 
+# Windows build (cross-compile): make windows SDL_WIN=<SDL2-devel-mingw>/x86_64-w64-mingw32
+WIN_CC = x86_64-w64-mingw32-gcc
+WIN_OBJ = $(patsubst %.c,build/win/%.o,$(RT_SRC) $(GEN_SRC))
+windows: build/win/airgiz.exe
+build/win/airgiz.exe: $(WIN_OBJ)
+	$(WIN_CC) -o $@ $^ -L$(SDL_WIN)/lib -lmingw32 -lSDL2main -lSDL2 -static-libgcc -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic
+	cp $(SDL_WIN)/bin/SDL2.dll build/win/
+build/win/gen/%.o: gen/%.c
+	@mkdir -p $(dir $@)
+	$(WIN_CC) -O2 -w -Iruntime -I$(dir $<) -c $< -o $@
+build/win/runtime/%.o: runtime/%.c runtime/*.h
+	@mkdir -p $(dir $@)
+	$(WIN_CC) -O2 -w -Iruntime -I$(SDL_WIN)/include/SDL2 -Dmain=SDL_main -c $< -o $@
+
 build/gen/%.o: gen/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -I$(dir $<) -c $< -o $@
@@ -32,4 +46,4 @@ recomp:
 clean:
 	rm -rf build
 
-.PHONY: recomp clean
+.PHONY: recomp clean windows
