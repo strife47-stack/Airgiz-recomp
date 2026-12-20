@@ -60,14 +60,19 @@ def is_branch(i):
 # ---------------------------------------------------------------- discovery
 
 def discover(exe):
-    """Find function entry points: the EXE entry plus every jal target,
-    plus code addresses loaded as constants (lui/addiu pairs) that point at
-    plausible function prologues (function pointers / callbacks)."""
-    funcs = {exe.pc}
+    """Return (functions, entries).
+
+    functions: real function starts -- the EXE entry, every jal target, and
+    code pointers that look like a function prologue.
+    entries: other addresses execution can arrive at from outside (state
+    machine pointers, setjmp resume points, cross-function branches). They
+    become labels with an extra entry into the function that contains them,
+    so loops stay inside one C function."""
+    funcs = {exe.pc, exe.base}
+    entries = set()
     lui = {}
     for a in range(exe.base, exe.end, 4):
-        i = exe.word(a)
-        f = fields(i)
+        f = fields(exe.word(a))
         if f["op"] == 3:  # jal
             t = (a & 0xF0000000) | f["tgt"]
             if exe.inside(t):
@@ -75,16 +80,22 @@ def discover(exe):
         elif f["op"] == 15:
             lui[f["rt"]] = f["imm"] << 16
         elif f["op"] in (9, 13) and f["rs"] in lui:  # addiu/ori after lui
-            v = lui[f["rs"]] + (f["simm"] if f["op"] == 9 else f["imm"])
-            v &= 0xFFFFFFFF
-            if exe.inside(v) and plausible_code(exe, v):
-                funcs.add(v)
+            v = (lui[f["rs"]] + (f["simm"] if f["op"] == 9 else f["imm"])) & 0xFFFFFFFF
+            if exe.inside(v):
+                (funcs if looks_like_prologue(exe, v) else entries).add(v)
+    # setjmp-style functions (first instruction: sw ra,0(a0)): the code right
+    # after each call is resumed later by longjmp or the BIOS interrupt hook.
+    setjmps = {a for a in funcs if exe.word(a) == 0xAC9F0000}
+    for a in range(exe.base, exe.end, 4):
+        f = fields(exe.word(a))
+        if f["op"] == 3 and ((a & 0xF0000000) | f["tgt"]) in setjmps:
+            entries.add(a + 8)
     # Code pointers stored in data (callback tables, state machines)
     for a in range(exe.base, exe.end, 4):
         v = exe.word(a)
-        if exe.inside(v) and plausible_code(exe, v):
-            funcs.add(v)
-    return sorted(funcs)
+        if exe.inside(v):
+            (funcs if looks_like_prologue(exe, v) else entries).add(v)
+    return sorted(funcs), entries - funcs
 
 
 def plausible_code(exe, a):
@@ -99,7 +110,9 @@ def plausible_code(exe, a):
         # previous instruction ends a function (jr ra's delay slot / j)
         if exe.inside(a - 8):
             p2 = fields(exe.word(a - 8))
-            if p2["op"] == 0 and p2["fn"] == 8 and p2["rs"] == 31:
+            if p2["op"] == 0 and p2["fn"] == 8:      # after jr (+ delay slot)
+                return True
+            if p2["op"] == 2:                         # after j (+ delay slot)
                 return True
     return False
 
@@ -231,16 +244,18 @@ class Gen:
         t = base
         while exe.inside(t) and (count is None or len(out) < count):
             v = exe.word(t)
-            if not (start <= v < limit) or v & 3:
+            if not exe.inside(v):
                 break
             out.append(v)
             t += 4
         return out or None
 
-    def explore(self, start, limit):
-        """Walk control flow from start; return (end, labels, tables)."""
+    def explore(self, start, limit, entries=()):
+        """Walk control flow from start (and extra entries); return
+        (end, labels, tables)."""
         exe = self.exe
-        seen, work, labels, tables = set(), [start], set(), {}
+        seen, work, labels, tables = set(), [start] + list(entries), set(entries), {}
+        self.ext = set()
         while work:
             a = work.pop()
             while start <= a < limit and a not in seen:
@@ -254,12 +269,16 @@ class Gen:
                         t = (a + 4 + (f["simm"] << 2)) & 0xFFFFFFFF
                         if start <= t < limit:
                             labels.add(t); work.append(t)
+                        elif exe.inside(t):
+                            self.ext.add(t)
                         a += 8
                         continue
                     if op == 2:
                         t = (a & 0xF0000000) | f["tgt"]
                         if start <= t < limit:
                             labels.add(t); work.append(t)
+                        elif exe.inside(t):
+                            self.ext.add(t)
                         break
                     if op == 0 and f["fn"] == 8:
                         if f["rs"] != 31:
@@ -267,7 +286,10 @@ class Gen:
                             if tab:
                                 tables[a] = tab
                                 for t in tab:
-                                    labels.add(t); work.append(t)
+                                    if start <= t < limit:
+                                        labels.add(t); work.append(t)
+                                    else:
+                                        self.ext.add(t)
                         break
                     a += 8  # jal / jalr: execution continues after
                     continue
@@ -284,11 +306,20 @@ class Gen:
         self.unknown = saved
         return ok
 
-    def function(self, start, limit):
+    def function(self, start, limit, entries=()):
         exe = self.exe
-        end, labels, tables = self.explore(start, limit)
+        entries = sorted(e for e in entries if start < e < limit)
+        end, labels, tables = self.explore(start, limit, entries)
         self.tables = tables
-        out = [f"void {self.fname(start)}(CPU *c) {{", "    uint32_t t;", "    (void)t;"]
+        name = self.fname(start)
+        out = []
+        if entries:
+            out.append(f"static void {name}_body(CPU *c, uint32_t entry) {{")
+            out.append("    uint32_t t;")
+            out.append("    (void)t;")
+            out.append("    switch (entry) { " + " ".join(f"case 0x{e:08X}: goto L_{e:08X};" for e in entries) + " default: break; }")
+        else:
+            out += [f"void {name}(CPU *c) {{", "    uint32_t t;", "    (void)t;"]
         a = start
         while a < end:
             i = exe.word(a)
@@ -300,6 +331,9 @@ class Gen:
                     out.append(f"    goto L_{a + 8:08X};" if (a + 8) in labels else "    return;")
                     out.append(f"L_{a + 4:08X}:;")
                     out.append("    " + self.simple(a + 4, exe.word(a + 4)))
+                    if (a + 8) not in labels and a + 8 < end:
+                        out.append(f"    goto L_{a + 8:08X};")
+                        labels.add(a + 8)
                 a += 8
                 continue
             s = self.simple(a, i)
@@ -308,6 +342,10 @@ class Gen:
             a += 4
         out.append(f"    psx_fallthrough(c, 0x{end:08X});")
         out.append("}")
+        if entries:
+            out.append(f"void {name}(CPU *c) {{ {name}_body(c, 0x{start:08X}); }}")
+            for e in entries:
+                out.append(f"void {self.fname(e)}(CPU *c) {{ {name}_body(c, 0x{e:08X}); }}")
         return "\n".join(out), end
 
     def branch(self, a, i, start, end, labels):
@@ -319,6 +357,9 @@ class Gen:
 
         def go(t):
             if start <= t < end and t in labels:
+                if t <= a:  # loop back-edge: advance time by the loop's size
+                    cost = max(8, ((a - t) // 4 + 2) * 2)
+                    return f"{{ psx_loop(c, {cost}); goto L_{t:08X}; }}"
                 return f"goto L_{t:08X};"
             return f"{{ {self.call(t)} return; }}"
 
@@ -351,7 +392,10 @@ class Gen:
             if rs == 31:
                 return [delay, "return;"]
             tab = self.tables.get(a)
-            cases = " ".join(f"case 0x{l:08X}: goto L_{l:08X};" for l in sorted(set(tab))) if tab else ""
+            cases = " ".join(
+                (f"case 0x{l:08X}: goto L_{l:08X};" if start <= l < end and l in labels
+                 else f"case 0x{l:08X}: {self.call(l)} return;")
+                for l in sorted(set(tab))) if tab else ""
             return [f"t = {R(rs)};", delay, f"switch (t) {{ {cases} default: psx_jump(c, t); return; }}"]
         if op == 0 and f["fn"] == 9:  # jalr
             return [f"t = {R(rs)};", self.w(f["rd"], f"0x{a + 8:08X}"), delay, "psx_call(c, t);"]
@@ -365,17 +409,35 @@ def main():
         sys.exit(1)
     path, mod, outdir = sys.argv[1:]
     exe = Exe(path)
-    funcs = discover(exe)
-    g = Gen(exe, mod, funcs)
+    funcs, entries = discover(exe)
+
+    def owner_ranges():
+        return list(zip(funcs, funcs[1:] + [exe.end]))
+
+    # Branches that leave their function need entry points too: repeat until
+    # no new targets appear.
+    while True:
+        g = Gen(exe, mod, funcs)
+        new = set()
+        for s_, e_ in owner_ranges():
+            mine = [x for x in entries if s_ < x < e_]
+            g.explore(s_, e_, mine)
+            new |= g.ext
+        new -= set(funcs) | entries
+        if not new:
+            break
+        entries |= new
+    allnames = sorted(set(funcs) | entries)
+    g = Gen(exe, mod, allnames)
     os.makedirs(outdir, exist_ok=True)
-    bounds = list(zip(funcs, funcs[1:] + [exe.end]))
+    bounds = owner_ranges()
 
     # Split output into chunks so compilers stay fast.
     chunk, n, files = [], 0, []
     covered = 0
     hdr = '#include "psx_runtime.h"\n#include "%s_funcs.h"\n\n' % mod
     for k, (s, e) in enumerate(bounds):
-        code, fend = g.function(s, e)
+        code, fend = g.function(s, e, [x for x in entries if s < x < e])
         chunk.append(code)
         covered += fend - s
         if len(chunk) == 200 or k == len(bounds) - 1:
@@ -386,18 +448,18 @@ def main():
 
     with open(os.path.join(outdir, f"{mod}_funcs.h"), "w") as h:
         h.write("#pragma once\n#include \"psx_runtime.h\"\n")
-        for s in funcs:
+        for s in allnames:
             h.write(f"void {g.fname(s)}(CPU *c);\n")
 
     with open(os.path.join(outdir, f"{mod}_table.c"), "w") as t:
         t.write(f'#include "{mod}_funcs.h"\n\nconst PsxFunc {mod}_funcs[] = {{\n')
-        for s in funcs:
+        for s in allnames:
             t.write(f"    {{0x{s:08X}, {g.fname(s)}}},\n")
         t.write("};\n")
         t.write(f"const PsxModule {mod}_module = {{\"{mod}\", 0x{exe.base:08X}, 0x{exe.end:08X}, "
-                f"0x{exe.pc:08X}, 0x{exe.gp:08X}, {mod}_funcs, {len(funcs)}}};\n")
+                f"0x{exe.pc:08X}, 0x{exe.gp:08X}, {mod}_funcs, {len(allnames)}}};\n")
 
-    print(f"{mod}: {len(funcs)} functions, {len(files)} source files, "
+    print(f"{mod}: {len(funcs)} functions + {len(entries)} extra entries, {len(files)} source files, "
           f"{covered // 4} instructions translated, {g.unknown} unknown, text {exe.base:08X}-{exe.end:08X}")
 
 

@@ -74,6 +74,19 @@ void psx_jump(CPU *c, uint32_t addr);      /* jr to unknown target */
 void psx_fallthrough(CPU *c, uint32_t addr);
 void psx_bad(CPU *c, uint32_t pc, uint32_t insn);
 
+/* Interrupts and time: delivered at safe points */
+extern int psx_budget;
+void psx_poll(CPU *c);
+void psx_poll_cycles(CPU *c, uint32_t n);
+void psx_irq_check(CPU *c);
+/* Loop back-edges charge roughly what the loop body costs on a real PS1
+ * (about 2 cycles per instruction); time is settled every PSX_SLICE cycles. */
+#define PSX_SLICE 32768
+static inline void psx_loop(CPU *c, int cycles) {
+    psx_budget -= cycles;
+    if (psx_budget <= 0) psx_poll_cycles(c, (uint32_t)(PSX_SLICE - psx_budget));
+}
+
 /* BIOS function tables (called via jumps to 0xA0/0xB0/0xC0, number in t1) */
 void psx_bios_a0(CPU *c);
 void psx_bios_b0(CPU *c);

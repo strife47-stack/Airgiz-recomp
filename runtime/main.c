@@ -1,0 +1,37 @@
+/* Airgiz: native PC runtime for Ehrgeiz. Usage: airgiz <your disc .bin> */
+#include "psx_runtime.h"
+#include "gpu.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+void hw_init(void);
+void psx_run(CPU *c, const char *first);
+extern int psx_trace_hw, psx_trace_bios;
+
+int main(int argc, char **argv) {
+    const char *bin = NULL;
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--trace-hw")) psx_trace_hw = 1;
+        else if (!strcmp(argv[i], "--trace-bios")) psx_trace_bios = 1;
+        else if (!strcmp(argv[i], "--stats")) { extern int psx_stats; psx_stats = 1; }
+        else if (!strcmp(argv[i], "--fast")) { extern int psx_unthrottled; psx_unthrottled = 1; }
+        else bin = argv[i];
+    }
+    if (!bin) { fprintf(stderr, "usage: %s [--trace-hw] [--trace-bios] \"Ehrgeiz - God Bless the Ring (USA).bin\"\n", argv[0]); return 1; }
+    if (!disc_open(bin)) { perror(bin); return 1; }
+
+    /* SYSTEM.CNF names the boot program */
+    char cnf[256] = {0}, boot[64] = "cdrom:\\SLUS_008.09;1";
+    if (disc_load_file("SYSTEM.CNF", (uint8_t *)cnf, sizeof cnf - 1)) {
+        char *b = strstr(cnf, "BOOT");
+        if (b && (b = strstr(b, "cdrom:"))) { size_t n = strcspn(b, "\r\n "); if (n < sizeof boot) { memcpy(boot, b, n); boot[n] = 0; } }
+    }
+    static CPU cpu;
+    cpu.cop0[12] = 0;
+    void bios_init_tables(void);
+    bios_init_tables();
+    hw_init();
+    psx_run(&cpu, boot);
+    return 0;
+}

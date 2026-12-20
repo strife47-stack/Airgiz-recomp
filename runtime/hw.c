@@ -1,0 +1,196 @@
+/* Hardware registers: interrupt controller, DMA, root counters (timers),
+ * GPU ports. Interrupts are delivered at "safe points" (hardware accesses,
+ * BIOS calls, and loop back-edges in recompiled code). */
+#include "psx_runtime.h"
+#include "gpu.h"
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+int psx_budget = PSX_SLICE;
+int psx_trace_hw = 0;
+int psx_stats = 0;
+
+static uint32_t i_stat, i_mask;
+static uint32_t dma_madr[7], dma_bcr[7], dma_chcr[7], dpcr = 0x07654321, dicr;
+static uint16_t tmr_mode[3], tmr_target[3];
+static uint64_t start_ns, next_vblank_ns;
+static uint32_t frame_count;
+static const uint64_t VBLANK_NS = 16683333; /* NTSC ~59.94 Hz */
+
+/* Virtual clock: native code is far faster than a PS1, so time advances by
+ * estimated work (loop iterations, hardware accesses) and is paced to real
+ * time once per frame. Everything timing-related reads this clock. */
+static uint64_t cycles;
+static uint64_t real_start_ns;
+#define PSX_HZ 33868800ull
+
+static uint64_t real_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + ts.tv_nsec;
+}
+
+uint64_t psx_now_ns(void) { return cycles * 1000000000ull / PSX_HZ; }
+
+void hw_init(void) {
+    start_ns = 0;
+    next_vblank_ns = VBLANK_NS;
+    real_start_ns = real_ns();
+}
+
+int psx_unthrottled = 0;
+static void pace_frame(void) {
+    if (psx_unthrottled) return;
+    uint64_t target = real_start_ns + (uint64_t)frame_count * VBLANK_NS, now = real_ns();
+    if (now < target) {
+        struct timespec ts = { (time_t)((target - now) / 1000000000ull), (long)((target - now) % 1000000000ull) };
+        nanosleep(&ts, NULL);
+    } else if (now > target + 100000000ull) {
+        real_start_ns = now - (uint64_t)frame_count * VBLANK_NS;   /* fell behind: resync */
+    }
+}
+
+void psx_raise_irq(int n) { i_stat |= 1u << n; }
+
+/* Called at safe points: advance time-based events and take pending IRQs. */
+void psx_poll_cycles(CPU *c, uint32_t n) {
+    cycles += n + (uint32_t)(PSX_SLICE - (psx_budget > 0 ? psx_budget : PSX_SLICE));
+    psx_budget = PSX_SLICE;
+    uint64_t now = psx_now_ns();
+    if (now >= next_vblank_ns) {
+        next_vblank_ns += VBLANK_NS;
+        frame_count++;
+        gpu_vblank();
+        psx_raise_irq(0);
+        pace_frame();
+        if (psx_stats && frame_count % 60 == 0) {
+            extern uint32_t gpu_draw_count, cd_sectors_read, gpu_display_info(char *, int);
+            extern const PsxModule *psx_current;
+            char d[96]; gpu_display_info(d, sizeof d);
+            fprintf(stderr, "[stats] %3us  %-6s draws/s=%-6u cd sectors=%u  %s\n", frame_count / 60,
+                    psx_current ? psx_current->name : "?", gpu_draw_count, cd_sectors_read, d);
+            gpu_draw_count = 0;
+        }
+    }
+    cd_tick(now);
+    psx_irq_check(c);
+}
+
+void psx_poll(CPU *c) { psx_poll_cycles(c, 40); }
+
+uint32_t hw_istat(void) { return i_stat; }
+uint32_t hw_imask(void) { return i_mask; }
+
+int psx_irq_line(void) { return (i_stat & i_mask) != 0; }
+
+/* Root counters: counter 0 = dot clock-ish, 1 = hblank, 2 = sysclock/8.
+ * Derived from wall time so busy-wait loops on them make progress. */
+static uint32_t timer_value(int n) {
+    uint64_t ns = psx_now_ns() - start_ns;
+    uint64_t ticks;
+    if (n == 1 && (tmr_mode[1] & 0x100)) ticks = ns / 63556;          /* hblank ~15.7kHz */
+    else if (n == 2 && (tmr_mode[2] & 0x200)) ticks = ns * 33868800ull / 8 / 1000000000ull;
+    else ticks = ns * 33868800ull / 1000000000ull;                    /* system clock */
+    if ((tmr_mode[n] & 8) && tmr_target[n]) ticks %= (uint32_t)tmr_target[n] + 1;
+    return (uint32_t)(ticks & 0xFFFF);
+}
+
+static void dma_run(int ch) {
+    uint32_t madr = dma_madr[ch] & 0x1FFFFC, bcr = dma_bcr[ch], chcr = dma_chcr[ch];
+    int mode = (chcr >> 9) & 3;
+    if (ch == 6) { /* OTC: build reverse-linked empty ordering table */
+        uint32_t n = bcr & 0xFFFF ? bcr & 0xFFFF : 0x10000;
+        for (uint32_t i = 0; i < n; i++) {
+            uint32_t v = (i == n - 1) ? 0x00FFFFFF : ((madr - 4) & 0x1FFFFC);
+            memcpy(&psx_ram[madr], &v, 4);
+            madr = (madr - 4) & 0x1FFFFC;
+        }
+    } else if (ch == 2) { /* GPU */
+        if (mode == 2) { /* linked list */
+            uint32_t addr = madr, guard = 0;
+            while (guard++ < 0x100000) {
+                uint32_t hdr; memcpy(&hdr, &psx_ram[addr & 0x1FFFFC], 4);
+                uint32_t words = hdr >> 24;
+                for (uint32_t k = 0; k < words; k++) {
+                    uint32_t w; memcpy(&w, &psx_ram[(addr + 4 + k * 4) & 0x1FFFFC], 4);
+                    gpu_gp0(w);
+                }
+                if (hdr & 0x800000) break; /* end marker */
+                addr = hdr & 0x1FFFFC;
+            }
+        } else {
+            uint32_t n = (bcr & 0xFFFF) * ((bcr >> 16) ? (bcr >> 16) : 1);
+            for (uint32_t k = 0; k < n; k++) {
+                uint32_t a = (madr + k * 4) & 0x1FFFFC;
+                if (chcr & 1) { uint32_t w; memcpy(&w, &psx_ram[a], 4); gpu_gp0(w); }
+                else { uint32_t w = gpu_read(); memcpy(&psx_ram[a], &w, 4); }
+            }
+        }
+    } else if (ch == 3) { /* CD-ROM -> RAM */
+        uint32_t n = (bcr & 0xFFFF) * ((bcr >> 16) ? (bcr >> 16) : 1);
+        if (psx_trace_hw) fprintf(stderr, "[dma] cd -> %08X, %u bytes\n", madr, n * 4);
+        cd_dma(&psx_ram[madr], n * 4);
+    } else if (ch == 4) { /* SPU: accepted and ignored until phase 4 */
+    } else if (psx_trace_hw) {
+        fprintf(stderr, "[dma] channel %d mode %d not implemented\n", ch, mode);
+    }
+    dma_chcr[ch] &= ~0x01000000u;
+    /* completion interrupt */
+    if (dicr & (1u << (16 + ch))) {
+        dicr |= 1u << (24 + ch);
+        if ((dicr & 0x00800000) && (dicr & 0x7F000000)) { dicr |= 0x80000000; psx_raise_irq(3); }
+    }
+}
+
+uint32_t hw_read(CPU *c, uint32_t addr, int size) {
+    uint32_t p = addr & 0x1FFFFFFF, v = 0;
+    if (p == 0x1F801070) v = i_stat;
+    else if (p == 0x1F801074) v = i_mask;
+    else if (p >= 0x1F801080 && p < 0x1F8010F0) {
+        int ch = (p - 0x1F801080) >> 4, r = p & 0xF;
+        v = r == 0 ? dma_madr[ch] : r == 4 ? dma_bcr[ch] : dma_chcr[ch];
+    }
+    else if (p == 0x1F8010F0) v = dpcr;
+    else if (p == 0x1F8010F4) v = dicr;
+    else if (p >= 0x1F801100 && p < 0x1F801130) {
+        int n = (p >> 4) & 3, r = p & 0xF;
+        v = r == 0 ? timer_value(n) : r == 4 ? tmr_mode[n] : tmr_target[n];
+    }
+    else if (p == 0x1F801810) v = gpu_read();
+    else if (p == 0x1F801814) v = gpu_status(frame_count);
+    else if (p >= 0x1F801800 && p < 0x1F801804) v = cd_read(p & 3);
+    else if (p >= 0x1F801040 && p < 0x1F801050) v = pad_read(p & 0xF, size);
+    else if (p >= 0x1F801C00 && p < 0x1F802000) v = spu_read(p, size);
+    else if (psx_trace_hw) fprintf(stderr, "[hw] read%d %08X\n", size * 8, addr);
+    if (size == 1) v &= 0xFF; else if (size == 2) v &= 0xFFFF;
+    psx_poll(c);
+    return v;
+}
+
+void hw_write(CPU *c, uint32_t addr, uint32_t v, int size) {
+    uint32_t p = addr & 0x1FFFFFFF;
+    if (p == 0x1F801070) i_stat &= v;                       /* write 0 to ack */
+    else if (p == 0x1F801074) i_mask = v & 0x7FF;
+    else if (p >= 0x1F801080 && p < 0x1F8010F0) {
+        int ch = (p - 0x1F801080) >> 4, r = p & 0xF;
+        if (r == 0) dma_madr[ch] = v; else if (r == 4) dma_bcr[ch] = v;
+        else { dma_chcr[ch] = v; if (v & 0x01000000) dma_run(ch); }
+    }
+    else if (p == 0x1F8010F0) dpcr = v;
+    else if (p == 0x1F8010F4) {
+        dicr = (dicr & 0x7F000000 & ~(v & 0x7F000000)) | (v & 0x00FF803F);
+        if (!(dicr & 0x7F000000)) dicr &= ~0x80000000u;
+    }
+    else if (p >= 0x1F801100 && p < 0x1F801130) {
+        int n = (p >> 4) & 3, r = p & 0xF;
+        if (r == 4) tmr_mode[n] = (uint16_t)v; else if (r == 8) tmr_target[n] = (uint16_t)v;
+    }
+    else if (p == 0x1F801810) gpu_gp0(v);
+    else if (p == 0x1F801814) gpu_gp1(v);
+    else if (p >= 0x1F801800 && p < 0x1F801804) cd_write(p & 3, (uint8_t)v);
+    else if (p >= 0x1F801040 && p < 0x1F801050) pad_write(p & 0xF, v, size);
+    else if (p >= 0x1F801C00 && p < 0x1F802000) spu_write(p, v, size);
+    else if (psx_trace_hw) fprintf(stderr, "[hw] write%d %08X = %08X\n", size * 8, addr, v);
+    psx_poll(c);
+}
