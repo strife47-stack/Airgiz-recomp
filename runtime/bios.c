@@ -86,11 +86,23 @@ static jmp_buf exec_jump;
 static uint32_t exec_entry, exec_sp, exec_gp;
 static const PsxModule *exec_module;
 
+#ifdef AIRGIZ_GAME_DLL
+/* launcher build: the recompiled programs come from game.dll (see gamedll.c) */
+static struct { const char *file; const PsxModule *m; } programs[] = {
+    {"SLUS_008.09", NULL}, {"TOP00.EXE", NULL}, {"EZ00.EXE", NULL},
+    {"BATFLG00.EXE", NULL}, {"BATPNL00.EXE", NULL}, {"RPG00.EXE", NULL},
+};
+void bios_set_module(const PsxModule *m) {
+    static const char *names[] = {"BOOT", "TOP00", "EZ00", "BATFLG00", "BATPNL00", "RPG00"};
+    for (int k = 0; k < 6; k++) if (!strcmp(m->name, names[k])) programs[k].m = m;
+}
+#else
 extern const PsxModule BOOT_module, TOP00_module, EZ00_module, BATFLG00_module, BATPNL00_module, RPG00_module;
 static const struct { const char *file; const PsxModule *m; } programs[] = {
     {"SLUS_008.09", &BOOT_module}, {"TOP00.EXE", &TOP00_module}, {"EZ00.EXE", &EZ00_module},
     {"BATFLG00.EXE", &BATFLG00_module}, {"BATPNL00.EXE", &BATPNL00_module}, {"RPG00.EXE", &RPG00_module},
 };
+#endif
 static const PsxModule *last_loaded;
 
 static const PsxModule *module_for(const char *path) {

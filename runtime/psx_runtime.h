@@ -28,6 +28,7 @@ typedef struct {
 extern uint8_t psx_ram[0x200000];
 extern uint8_t psx_scratch[0x400];
 
+#ifndef PSX_GAME_DLL
 uint8_t  mem_r8 (CPU *c, uint32_t a);
 uint16_t mem_r16(CPU *c, uint32_t a);
 uint32_t mem_r32(CPU *c, uint32_t a);
@@ -39,6 +40,8 @@ uint32_t psx_lwl(CPU *c, uint32_t a, uint32_t old);
 uint32_t psx_lwr(CPU *c, uint32_t a, uint32_t old);
 void psx_swl(CPU *c, uint32_t a, uint32_t v);
 void psx_swr(CPU *c, uint32_t a, uint32_t v);
+
+#endif
 
 static inline void psx_mult(CPU *c, uint32_t a, uint32_t b) {
     int64_t r = (int64_t)(int32_t)a * (int64_t)(int32_t)b;
@@ -59,6 +62,43 @@ static inline void psx_divu(CPU *c, uint32_t a, uint32_t b) {
     else { c->lo = a / b; c->hi = a % b; }
 }
 
+#ifdef PSX_GAME_DLL
+/* game.dll (built on the player's PC): the runtime lives in airgiz.exe and is
+ * reached through this table, filled in by psx_game_modules(). */
+#include "psx_api.h"
+extern const PsxApi *psx_api;
+#define mem_r8 psx_api->mem_r8
+#define mem_r16 psx_api->mem_r16
+#define mem_r32 psx_api->mem_r32
+#define mem_w8 psx_api->mem_w8
+#define mem_w16 psx_api->mem_w16
+#define mem_w32 psx_api->mem_w32
+#define psx_lwl psx_api->lwl
+#define psx_lwr psx_api->lwr
+#define psx_swl psx_api->swl
+#define psx_swr psx_api->swr
+#define psx_mfc0 psx_api->mfc0
+#define psx_mtc0 psx_api->mtc0
+#define psx_rfe psx_api->rfe
+#define psx_syscall psx_api->syscall
+#define psx_break psx_api->brk
+#define gte_mfc2 psx_api->mfc2
+#define gte_cfc2 psx_api->cfc2
+#define gte_mtc2 psx_api->mtc2
+#define gte_ctc2 psx_api->ctc2
+#define gte_cmd psx_api->cmd
+#define psx_call psx_api->call
+#define psx_jump psx_api->jump
+#define psx_fallthrough psx_api->fallthrough
+#define psx_bad psx_api->bad
+#define psx_budget (*psx_api->budget)
+#define psx_poll_cycles psx_api->poll_cycles
+#define psx_bios_a0 psx_api->bios_a0
+#define psx_bios_b0 psx_api->bios_b0
+#define psx_bios_c0 psx_api->bios_c0
+#define airgiz_hook_play_movie psx_api->hook_play_movie
+#define airgiz_hook_syserror psx_api->hook_syserror
+#else
 /* System coprocessor and exceptions */
 uint32_t psx_mfc0(CPU *c, int reg);
 void psx_mtc0(CPU *c, int reg, uint32_t v);
@@ -86,12 +126,14 @@ void psx_poll_cycles(CPU *c, uint32_t n);
 void psx_irq_check(CPU *c);
 /* Loop back-edges charge roughly what the loop body costs on a real PS1
  * (about 2 cycles per instruction); time is settled every PSX_SLICE cycles. */
+#endif
 #define PSX_SLICE 32768
 static inline void psx_loop(CPU *c, int cycles) {
     psx_budget -= cycles;
     if (psx_budget <= 0) psx_poll_cycles(c, (uint32_t)(PSX_SLICE - psx_budget));
 }
 
+#ifndef PSX_GAME_DLL
 /* BIOS function tables (called via jumps to 0xA0/0xB0/0xC0, number in t1) */
 void psx_bios_a0(CPU *c);
 void psx_bios_b0(CPU *c);
@@ -99,3 +141,5 @@ void psx_bios_c0(CPU *c);
 
 /* Hooks: runtime code that can take over game functions (tools/hooks.txt) */
 int airgiz_hook_play_movie(CPU *c);
+int airgiz_hook_syserror(CPU *c);
+#endif

@@ -14,7 +14,7 @@ extern int psx_trace_hw, psx_trace_bios;
 #include "settings.h"
 
 int main(int argc, char **argv) {
-    const char *bin = NULL;
+    const char *bin = NULL, *game_dll = NULL;
     int movies_flag = 0, scale_flag = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--trace-hw")) psx_trace_hw = 1;
@@ -25,6 +25,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--headless")) { extern int platform_headless; platform_headless = 1; }
         else if (!strcmp(argv[i], "--stats")) { extern int psx_stats; psx_stats = 1; }
         else if (!strcmp(argv[i], "--fast")) { extern int psx_unthrottled; psx_unthrottled = 1; }
+        else if (!strncmp(argv[i], "--game=", 7)) game_dll = argv[i] + 7;
         else if (!strncmp(argv[i], "--data-dir=", 11)) { extern char platform_data_override[1024]; snprintf(platform_data_override, 1024, "%s", argv[i] + 11); }
         else bin = argv[i];
     }
@@ -42,6 +43,19 @@ int main(int argc, char **argv) {
                        "or drag the .bin file onto airgiz.exe.");
         fprintf(stderr, "usage: %s [--trace-hw] [--trace-bios] \"Ehrgeiz - God Bless the Ring (USA).bin\"\n", argv[0]); return 1; }
     if (!disc_open(bin)) { perror(bin); return 1; }
+#ifdef AIRGIZ_GAME_DLL
+    {   /* launcher build: the recompiled code is game.dll, built by setup from this disc */
+        extern int gamedll_load(const char *path); extern const char *platform_data_dir(void);
+        extern void platform_error(const char *msg);
+        char path[1200];
+        if (!game_dll) { snprintf(path, sizeof path, "%sgame.dll", platform_data_dir()); game_dll = path; }
+        if (!gamedll_load(game_dll)) {
+            platform_error("The game hasn't been set up yet (game.dll is missing).\n"
+                           "Run setup from RecompLauncher, or run airgiz-setup.exe with your disc image.");
+            return 1;
+        }
+    }
+#endif
 
     /* SYSTEM.CNF names the boot program */
     char cnf[256] = {0}, boot[64] = "cdrom:\\SLUS_008.09;1";

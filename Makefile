@@ -47,3 +47,30 @@ clean:
 	rm -rf build
 
 .PHONY: recomp clean windows
+
+# ---------------------------------------------------------------------------
+# Launcher release (RecompLauncher): contains NO game code. The player's setup
+# step (airgiz-setup) recompiles their own disc into game.dll with TinyCC.
+#   make release-windows SDL_WIN=<SDL2 mingw> TCC_SRC=<tinycc tree, cross-built> TCC_WIN=<tinycc tree, Windows build>
+VERSION ?= 0.1.0
+REL = build/release/Airgiz-recomp
+RT_REL_SRC = $(filter-out runtime/game_glue.c,$(RT_SRC))
+WIN_REL_OBJ = $(patsubst %.c,build/winrel/%.o,$(RT_REL_SRC))
+build/winrel/runtime/%.o: runtime/%.c runtime/*.h
+	@mkdir -p $(dir $@)
+	$(WIN_CC) -O2 -w -Iruntime -I$(SDL_WIN)/include/SDL2 -Dmain=SDL_main -DAIRGIZ_GAME_DLL -c $< -o $@
+build/hooks_table.h: tools/hooks.txt
+	@mkdir -p build
+	awk 'BEGIN{print "static const PsxHook HOOKS[] = {"} /^[^#]/ && NF>=3 {printf "    {\"%s\", 0x%s, \"%s\"},\n",$$1,$$2,$$3; n++} END{print "};\n#define NHOOKS " n}' $< > $@
+release-windows: $(WIN_REL_OBJ) build/hooks_table.h
+	rm -rf $(REL) && mkdir -p $(REL)/sdk $(REL)/tcc/include $(REL)/tcc/lib
+	$(WIN_CC) -o $(REL)/airgiz.exe $(WIN_REL_OBJ) -L$(SDL_WIN)/lib -lmingw32 -lSDL2main -lSDL2 -lopengl32 -static-libgcc -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic
+	$(WIN_CC) -O2 -w -Ibuild -Itools -Iruntime -I$(TCC_SRC) -o $(REL)/airgiz-setup.exe tools/setup.c tools/psxrecomp.c runtime/disc.c $(TCC_WIN)/libtcc.dll -static-libgcc
+	cp $(SDL_WIN)/bin/SDL2.dll $(TCC_WIN)/libtcc.dll $(REL)/
+	cp runtime/psx_runtime.h runtime/psx_api.h runtime/game_glue.c $(REL)/sdk/
+	cp -r $(TCC_SRC)/include/* $(TCC_SRC)/win32/include/* $(REL)/tcc/include/
+	cp $(TCC_SRC)/x86_64-win32-libtcc1.a $(REL)/tcc/lib/libtcc1.a
+	cp $(TCC_SRC)/win32/lib/*.def $(REL)/tcc/lib/
+	cp $(TCC_SRC)/COPYING $(REL)/tcc/COPYING-TinyCC.txt
+	cp launcher/recomplauncher.json launcher/README-PLAYERS.txt $(REL)/
+	cd build/release && rm -f Airgiz-recomp-v$(VERSION)-Windows-x64.zip && zip -qr Airgiz-recomp-v$(VERSION)-Windows-x64.zip Airgiz-recomp

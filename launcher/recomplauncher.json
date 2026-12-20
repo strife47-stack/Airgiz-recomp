@@ -1,0 +1,46 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "repo": "strife47-stack/Airgiz-recomp",
+  "name": "Ehrgeiz: God Bless the Ring (native recompilation)",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your disc image (.bin or .cue) of the USA PlayStation release, serial SLUS-00809.",
+      "formats": [
+        { "type": "file" }
+      ],
+      "dumps": [
+        { "name": "Ehrgeiz - God Bless the Ring (USA).bin", "size": 697565568, "crc32": "25031f7d" }
+      ]
+    }
+  ],
+  "prepare": {
+    "program": "airgiz-setup.exe",
+    "args": ["{input:game}", "--data-dir={data}"],
+    "label": "Recompiling the game from your disc",
+    "timeout": 600
+  },
+  "start": {
+    "program": ["airgiz.exe"],
+    "args": ["{input:game}", "--data-dir={data}"]
+  },
+  "saves": ["{data}/memcard1.mcd"],
+  "folders": {
+    "saves": [
+      { "path": "{data}" }
+    ]
+  },
+  "actions": [
+    {
+      "id": "saves",
+      "label": "Saves",
+      "help": "Your memory card (memcard1.mcd) and settings (airgiz.ini).",
+      "open": "saves"
+    }
+  ],
+  "exit_codes": {
+    "0": "ok",
+    "1": "The game couldn't start. Run setup again from the launcher."
+  }
+}

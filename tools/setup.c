@@ -1,0 +1,187 @@
+/* airgiz-setup: builds game.dll from the player's own disc.
+ *
+ * RecompLauncher runs this as the "prepare" step (no window, progress on
+ * stdout). It can also be run by hand:
+ *   airgiz-setup "Ehrgeiz - God Bless the Ring (USA).bin" --data-dir=<folder>
+ *
+ * Steps: read the game's programs from the disc image, recompile them to C
+ * (psxrecomp.c), compile that C with the bundled TinyCC into game.dll. The
+ * generated C is deleted afterwards; only game.dll stays in the data folder. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <dirent.h>
+#include <sys/stat.h>
+#include "psxrecomp.h"
+#include "libtcc.h"
+#ifdef _WIN32
+#include <windows.h>
+#include <direct.h>
+#define MKDIR(p) _mkdir(p)
+#define DLLNAME "game.dll"
+#else
+#include <unistd.h>
+#define MKDIR(p) mkdir(p, 0755)
+#define DLLNAME "game.dll"
+#endif
+
+#define SETUP_VERSION "airgiz-setup 1"   /* bump to force a rebuild after recompiler changes */
+
+int disc_open(const char *path);
+uint32_t disc_load_file(const char *path, uint8_t *dst, uint32_t max);
+
+static const struct { const char *mod, *file; } PROGRAMS[] = {
+    {"BOOT", "SLUS_008.09"}, {"TOP00", "TOP00.EXE"}, {"EZ00", "EZ00.EXE"},
+    {"BATFLG00", "BATFLG00.EXE"}, {"BATPNL00", "BATPNL00.EXE"}, {"RPG00", "RPG00.EXE"},
+};
+#define NPROG 6
+#include "hooks_table.h"   /* generated from tools/hooks.txt */
+
+static void progress(double f, const char *text) { printf("progress %.2f %s\n", f, text); fflush(stdout); }
+static int fail(const char *msg) { fprintf(stderr, "setup failed: %s\n", msg); printf("error %s\n", msg); fflush(stdout); return 1; }
+
+static void exe_dir(char *out, size_t n) {
+#ifdef _WIN32
+    GetModuleFileNameA(NULL, out, (DWORD)n);
+#else
+    ssize_t l = readlink("/proc/self/exe", out, n - 1); out[l > 0 ? l : 0] = 0;
+#endif
+    char *s1 = strrchr(out, '/'), *s2 = strrchr(out, '\\'), *s = s1 > s2 ? s1 : s2;
+    if (s) s[1] = 0; else strcpy(out, "./");
+}
+
+/* a .cue names its .bin: use that file, next to the .cue */
+static void resolve_disc(const char *in, char *out, size_t n) {
+    snprintf(out, n, "%s", in);
+    size_t l = strlen(in);
+    if (l < 4 || (strcmp(in + l - 4, ".cue") && strcmp(in + l - 4, ".CUE"))) return;
+    FILE *f = fopen(in, "r"); if (!f) return;
+    char line[1024];
+    while (fgets(line, sizeof line, f)) {
+        char *q1 = strchr(line, '"'), *q2 = q1 ? strchr(q1 + 1, '"') : NULL;
+        if (strncmp(line, "FILE", 4) || !q1 || !q2) continue;
+        *q2 = 0;
+        char dir[1024]; snprintf(dir, sizeof dir, "%s", in);
+        char *s1 = strrchr(dir, '/'), *s2 = strrchr(dir, '\\'), *s = s1 > s2 ? s1 : s2;
+        if (s) { s[1] = 0; snprintf(out, n, "%s%s", dir, q1 + 1); } else snprintf(out, n, "%s", q1 + 1);
+        break;
+    }
+    fclose(f);
+}
+
+static uint64_t fnv(uint64_t h, const uint8_t *p, size_t n) { while (n--) { h ^= *p++; h *= 1099511628211ull; } return h; }
+
+static void remove_dir(const char *dir) {
+    DIR *d = opendir(dir); if (!d) return;
+    struct dirent *e; char p[1400];
+    while ((e = readdir(d))) { if (e->d_name[0] == '.') continue; snprintf(p, sizeof p, "%s/%s", dir, e->d_name); remove(p); }
+    closedir(d); rmdir(dir);
+}
+
+static void tcc_error(void *opaque, const char *msg) { (void)opaque; fprintf(stderr, "%s\n", msg); }
+
+int main(int argc, char **argv) {
+    setvbuf(stdout, NULL, _IONBF, 0);
+    const char *disc_arg = NULL, *data = NULL;
+    for (int i = 1; i < argc; i++) {
+        if (!strncmp(argv[i], "--data-dir=", 11)) data = argv[i] + 11;
+        else disc_arg = argv[i];
+    }
+    if (!disc_arg) { fprintf(stderr, "usage: airgiz-setup <disc .bin or .cue> [--data-dir=<folder>]\n"); return 2; }
+    char here[1024]; exe_dir(here, sizeof here);
+    char datadir[1024];
+    if (data && *data) { snprintf(datadir, sizeof datadir, "%s", data); MKDIR(datadir); }
+    else snprintf(datadir, sizeof datadir, "%s", here);
+    size_t dl = strlen(datadir);
+    if (dl && datadir[dl - 1] != '/' && datadir[dl - 1] != '\\') strcat(datadir, "/");
+
+    progress(0.02, "Reading your disc");
+    char disc[1024]; resolve_disc(disc_arg, disc, sizeof disc);
+    if (!disc_open(disc)) return fail("can't open the disc image");
+    static uint8_t cnf[2048];
+    uint32_t cn = disc_load_file("SYSTEM.CNF", cnf, sizeof cnf - 1);
+    if (!cn || !strstr((char *)cnf, "SLUS_008.09"))
+        return fail("this isn't Ehrgeiz - God Bless the Ring (USA), serial SLUS-00809");
+
+    /* load the programs and fingerprint them */
+    static uint8_t *prog[NPROG]; static uint32_t plen[NPROG];
+    uint64_t h = fnv(1469598103934665603ull, (const uint8_t *)SETUP_VERSION, strlen(SETUP_VERSION));
+    for (int k = 0; k < NPROG; k++) {
+        prog[k] = malloc(4u << 20);
+        plen[k] = disc_load_file(PROGRAMS[k].file, prog[k], 4u << 20);
+        if (!plen[k]) return fail("a game program is missing from the disc image");
+        h = fnv(h, prog[k], plen[k]);
+    }
+    char stamp[32]; snprintf(stamp, sizeof stamp, "%016llx", (unsigned long long)h);
+    char dll[1200], stampf[1200], tmpdll[1200];
+    snprintf(dll, sizeof dll, "%s%s", datadir, DLLNAME);
+    snprintf(tmpdll, sizeof tmpdll, "%s%s.tmp", datadir, DLLNAME);
+    snprintf(stampf, sizeof stampf, "%sgame.stamp", datadir);
+    {   FILE *f = fopen(stampf, "r"); char old[64] = "";
+        if (f) { if (!fgets(old, sizeof old, f)) old[0] = 0; fclose(f); }
+        FILE *g = fopen(dll, "rb");
+        if (g) { fclose(g); if (!strncmp(old, stamp, 16)) { progress(1.0, "Already built"); puts("Already built"); return 0; } }
+    }
+
+    /* recompile each program to C */
+    char gen[1100]; snprintf(gen, sizeof gen, "%sbuild-tmp", datadir); MKDIR(gen);
+    for (int k = 0; k < NPROG; k++) {
+        char msg[96], dir[1200], sum[256];
+        snprintf(msg, sizeof msg, "Recompiling %s", PROGRAMS[k].file);
+        progress(0.05 + 0.45 * k / NPROG, msg);
+        snprintf(dir, sizeof dir, "%s/%s", gen, PROGRAMS[k].mod); MKDIR(dir);
+        if (!psxrecomp_module(prog[k], plen[k], PROGRAMS[k].mod, dir, HOOKS, NHOOKS, sum, sizeof sum)) return fail("recompiling failed");
+        fprintf(stderr, "%s\n", sum);
+    }
+
+    /* compile with the bundled TinyCC */
+    progress(0.5, "Compiling the game");
+    TCCState *s = tcc_new();
+    if (!s) return fail("can't start the compiler");
+    char path[1200];
+    snprintf(path, sizeof path, "%stcc", here); tcc_set_lib_path(s, path);
+    tcc_set_error_func(s, NULL, tcc_error);
+    tcc_set_options(s, "-w");
+    tcc_define_symbol(s, "PSX_GAME_DLL", "1");
+    snprintf(path, sizeof path, "%ssdk", here); tcc_add_include_path(s, path);
+    for (int k = 0; k < NPROG; k++) { snprintf(path, sizeof path, "%s/%s", gen, PROGRAMS[k].mod); tcc_add_include_path(s, path); }
+    tcc_set_output_type(s, TCC_OUTPUT_DLL);
+    int nfiles = 0, done = 0;
+    for (int k = 0; k < NPROG; k++) {
+        snprintf(path, sizeof path, "%s/%s", gen, PROGRAMS[k].mod);
+        DIR *d = opendir(path); struct dirent *e;
+        while (d && (e = readdir(d))) if (strstr(e->d_name, ".c")) nfiles++;
+        if (d) closedir(d);
+    }
+    for (int k = 0; k < NPROG; k++) {
+        snprintf(path, sizeof path, "%s/%s", gen, PROGRAMS[k].mod);
+        DIR *d = opendir(path); struct dirent *e;
+        while (d && (e = readdir(d))) {
+            size_t l = strlen(e->d_name);
+            if (l < 3 || strcmp(e->d_name + l - 2, ".c")) continue;
+            char f[1400]; snprintf(f, sizeof f, "%s/%s", path, e->d_name);
+            if (tcc_add_file(s, f) < 0) { closedir(d); return fail("compiling failed"); }
+            done++;
+            char msg[96]; snprintf(msg, sizeof msg, "Compiling the game (%d of %d)", done, nfiles);
+            progress(0.5 + 0.45 * done / (nfiles ? nfiles : 1), msg);
+        }
+        if (d) closedir(d);
+    }
+    snprintf(path, sizeof path, "%ssdk/game_glue.c", here);
+    if (tcc_add_file(s, path) < 0) return fail("compiling failed (glue)");
+    progress(0.96, "Linking");
+    remove(tmpdll);
+    if (tcc_output_file(s, tmpdll) < 0) return fail("linking failed");
+    tcc_delete(s);
+    remove(dll);
+    if (rename(tmpdll, dll)) return fail("can't write game.dll");
+    { char def[1200]; snprintf(def, sizeof def, "%sgame.def", datadir); remove(def); }
+    FILE *f = fopen(stampf, "w"); if (f) { fprintf(f, "%s\n", stamp); fclose(f); }
+
+    /* the generated C is the game's code: don't leave it lying around */
+    for (int k = 0; k < NPROG; k++) { char dir[1200]; snprintf(dir, sizeof dir, "%s/%s", gen, PROGRAMS[k].mod); remove_dir(dir); }
+    rmdir(gen);
+    progress(1.0, "Done");
+    return 0;
+}

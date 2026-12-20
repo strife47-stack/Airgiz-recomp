@@ -30,6 +30,14 @@ Any SDL-supported gamepad works too.
 
 Every draw is rendered at native 1x on the CPU, so the PS1's video memory stays exact for effects that read it back. When the resolution is above 1x, the same draws are queued and replayed at high resolution on the GPU (`runtime/gl.c`, OpenGL 3.3 core). The PS1 video memory is a 16-bit integer texture, and CLUT lookup, texture windows, blend modes and mask bits run in the shader. Only changed rows are re-uploaded. If OpenGL 3.3 is missing (or `AIRGIZ_NOGL=1` is set), it falls back to the multithreaded CPU high-res renderer.
 
+## RecompLauncher
+
+[Get it on RecompLauncher](https://recomplauncher.com)
+
+Releases contain no game code. `recomplauncher.json` (in `launcher/`, shipped at the top of every release zip) runs `airgiz-setup.exe` as the setup step: it reads the player's own disc image, recompiles it with the C port of the recompiler (`tools/psxrecomp.c`, byte-identical output to `psxrecomp.py`) and compiles the result with the bundled TinyCC into `game.dll`, which `airgiz.exe` loads at start. Saves and settings go to the launcher's data folder (`--data-dir`).
+
+Build the release: `make release-windows SDL_WIN=... TCC_SRC=<tinycc tree with make cross-x86_64-win32> TCC_WIN=<tinycc tree built for Windows>`.
+
 ## How it works
 
 - `tools/psxrecomp.py` translates each program's MIPS code into C. Real functions
