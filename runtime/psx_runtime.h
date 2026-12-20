@@ -1,0 +1,80 @@
+/* Airgiz runtime: replaces the PlayStation hardware for recompiled code. */
+#pragma once
+#include <stdint.h>
+
+typedef struct CPU {
+    uint32_t r[32];
+    uint32_t hi, lo;
+    uint32_t cop0[32];
+    uint32_t gte_data[32];
+    uint32_t gte_ctrl[32];
+} CPU;
+
+typedef void (*PsxFn)(CPU *c);
+typedef struct { uint32_t addr; PsxFn fn; } PsxFunc;
+typedef struct {
+    const char *name;
+    uint32_t text_start, text_end, entry, gp;
+    const PsxFunc *funcs;
+    uint32_t count;
+} PsxModule;
+
+/* Memory map: 2MB main RAM, 1KB scratchpad, hardware registers. */
+extern uint8_t psx_ram[0x200000];
+extern uint8_t psx_scratch[0x400];
+
+uint8_t  mem_r8 (CPU *c, uint32_t a);
+uint16_t mem_r16(CPU *c, uint32_t a);
+uint32_t mem_r32(CPU *c, uint32_t a);
+void mem_w8 (CPU *c, uint32_t a, uint8_t v);
+void mem_w16(CPU *c, uint32_t a, uint16_t v);
+void mem_w32(CPU *c, uint32_t a, uint32_t v);
+
+uint32_t psx_lwl(CPU *c, uint32_t a, uint32_t old);
+uint32_t psx_lwr(CPU *c, uint32_t a, uint32_t old);
+void psx_swl(CPU *c, uint32_t a, uint32_t v);
+void psx_swr(CPU *c, uint32_t a, uint32_t v);
+
+static inline void psx_mult(CPU *c, uint32_t a, uint32_t b) {
+    int64_t r = (int64_t)(int32_t)a * (int64_t)(int32_t)b;
+    c->lo = (uint32_t)r; c->hi = (uint32_t)((uint64_t)r >> 32);
+}
+static inline void psx_multu(CPU *c, uint32_t a, uint32_t b) {
+    uint64_t r = (uint64_t)a * b;
+    c->lo = (uint32_t)r; c->hi = (uint32_t)(r >> 32);
+}
+static inline void psx_div(CPU *c, uint32_t a, uint32_t b) {
+    int32_t n = (int32_t)a, d = (int32_t)b;
+    if (d == 0) { c->hi = a; c->lo = n >= 0 ? 0xFFFFFFFF : 1; }
+    else if (n == INT32_MIN && d == -1) { c->lo = 0x80000000; c->hi = 0; }
+    else { c->lo = (uint32_t)(n / d); c->hi = (uint32_t)(n % d); }
+}
+static inline void psx_divu(CPU *c, uint32_t a, uint32_t b) {
+    if (b == 0) { c->hi = a; c->lo = 0xFFFFFFFF; }
+    else { c->lo = a / b; c->hi = a % b; }
+}
+
+/* System coprocessor and exceptions */
+uint32_t psx_mfc0(CPU *c, int reg);
+void psx_mtc0(CPU *c, int reg, uint32_t v);
+void psx_rfe(CPU *c);
+void psx_syscall(CPU *c, uint32_t pc);
+void psx_break(CPU *c, uint32_t pc);
+
+/* GTE (geometry coprocessor) */
+uint32_t gte_mfc2(CPU *c, int reg);
+uint32_t gte_cfc2(CPU *c, int reg);
+void gte_mtc2(CPU *c, int reg, uint32_t v);
+void gte_ctc2(CPU *c, int reg, uint32_t v);
+void gte_cmd(CPU *c, uint32_t cmd);
+
+/* Control flow that can't be resolved statically */
+void psx_call(CPU *c, uint32_t addr);      /* call through pointer */
+void psx_jump(CPU *c, uint32_t addr);      /* jr to unknown target */
+void psx_fallthrough(CPU *c, uint32_t addr);
+void psx_bad(CPU *c, uint32_t pc, uint32_t insn);
+
+/* BIOS function tables (called via jumps to 0xA0/0xB0/0xC0, number in t1) */
+void psx_bios_a0(CPU *c);
+void psx_bios_b0(CPU *c);
+void psx_bios_c0(CPU *c);

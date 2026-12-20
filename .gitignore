@@ -1,0 +1,11 @@
+# Game data and anything generated from it stays on your own PC. Never commit.
+*.bin
+*.cue
+*.iso
+*.rar
+*.EXE
+*.exe
+SLUS_*
+disc/
+gen/
+build/
