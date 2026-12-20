@@ -16,10 +16,11 @@ static int display_disabled = 1;
 static uint32_t disp_x, disp_y, disp_mode, disp_x1 = 0x260, disp_x2 = 0x260 + 2560, disp_y1 = 16, disp_y2 = 256;
 
 static int da_x1, da_y1, da_x2 = 1023, da_y2 = 511;
-static int tp_x, tp_y, tp_semi, tp_depth, dither, draw_to_display, tex_disable;
-static int tw_mask_x, tw_mask_y, tw_off_x, tw_off_y;
+static int tp_x, tp_y, tp_depth, dither, draw_to_display, tex_disable;
+static __thread int tp_semi;
+static __thread int tw_mask_x, tw_mask_y, tw_off_x, tw_off_y;
 static int off_x, off_y;
-static int mask_set, mask_check;
+static __thread int mask_set, mask_check;
 
 /* VRAM transfers */
 static int xfer_dir, xfer_x, xfer_y, xfer_w, xfer_h, xfer_i;
@@ -36,8 +37,8 @@ static int sx11(uint32_t v) { return ((int32_t)(v << 21)) >> 21; }
 int gpu_scale = 1;                      /* requested by settings */
 static int S = 1;                       /* active scale of the hi-res copy */
 static uint16_t *hires;                 /* (1024*S) x (512*S) */
-static uint16_t *tgt; static int tgt_stride, ts;   /* current draw target */
-static int tx1, ty1, tx2, ty2;          /* draw area in target pixels */
+static __thread uint16_t *tgt; static __thread int tgt_stride, ts;   /* current draw target (per thread) */
+static __thread int tx1, ty1, tx2, ty2;  /* draw area in target pixels */
 
 static void target_native(void) {
     tgt = &gpu_vram[0][0]; tgt_stride = 1024; ts = 1;
@@ -48,9 +49,127 @@ static void target_hires(void) {
     tx1 = da_x1 * S; ty1 = da_y1 * S; tx2 = (da_x2 + 1) * S - 1; ty2 = (da_y2 + 1) * S - 1;
 }
 
+/* ---- deferred, multi-threaded hi-res drawing ----
+ * Hi-res draws are queued with a snapshot of the drawing state and rendered
+ * by all CPU cores in horizontal bands before anything needs the result. */
+#include <pthread.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
+typedef struct { int x, y, r, g, b, u, v; } Vtx;
+enum { JOB_TRI, JOB_RECT, JOB_LINE };
+typedef struct {
+    uint8_t kind, textured, gouraud, semi, raw, depth;
+    Vtx v[3];                                   /* tri: 3 vertices; line: v[0], v[1] */
+    int clut_x, clut_y, tx, ty;
+    int x0, y0, w, h, u0, v0, r, g, b;          /* rect */
+    uint32_t c0, c1;                            /* line colors */
+    int da[4], tw[4], mset, mcheck, semi_mode;
+} Job;
+#define MAX_JOBS 32768
+static Job *jobs; static int njobs;
+static int nthreads = 1;
+static pthread_t workers[32];
+static pthread_mutex_t job_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t job_cv = PTHREAD_COND_INITIALIZER, done_cv = PTHREAD_COND_INITIALIZER;
+static int job_gen, jobs_left;
+
+static void triangle(Vtx a, Vtx b, Vtx c, int textured, int gouraud, int semi, int raw,
+                     int clut_x, int clut_y, int depth, int tx, int ty);
+static void rect_pass(int x0, int y0, int w, int h, int u0, int v0, int clut_x, int clut_y,
+                      int r, int g, int b, int tex, int raw, int semi, int depth, int tx, int ty);
+static void line1(int x0, int y0, uint32_t c0, int x1, int y1, uint32_t c1, int gouraud, int semi);
+
+static Job *job_new(int kind) {
+    extern void gpu_flush(void);
+    if (njobs == MAX_JOBS) gpu_flush();
+    Job *j = &jobs[njobs++];
+    j->kind = (uint8_t)kind;
+    j->da[0] = da_x1; j->da[1] = da_y1; j->da[2] = da_x2; j->da[3] = da_y2;
+    j->tw[0] = tw_mask_x; j->tw[1] = tw_mask_y; j->tw[2] = tw_off_x; j->tw[3] = tw_off_y;
+    j->mset = mask_set; j->mcheck = mask_check; j->semi_mode = tp_semi;
+    return j;
+}
+
+static void run_jobs(int band, int bands) {
+    int H = 512 * S, lo = H * band / bands, hi = H * (band + 1) / bands - 1;
+    for (int k = 0; k < njobs; k++) {
+        const Job *j = &jobs[k];
+        tw_mask_x = j->tw[0]; tw_mask_y = j->tw[1]; tw_off_x = j->tw[2]; tw_off_y = j->tw[3];
+        mask_set = j->mset; mask_check = j->mcheck; tp_semi = j->semi_mode;
+        tgt = hires; tgt_stride = 1024 * S; ts = S;
+        tx1 = j->da[0] * S; ty1 = j->da[1] * S; tx2 = (j->da[2] + 1) * S - 1; ty2 = (j->da[3] + 1) * S - 1;
+        if (ty1 < lo) ty1 = lo;
+        if (ty2 > hi) ty2 = hi;
+        if (ty1 > ty2) continue;
+        if (j->kind == JOB_TRI)
+            triangle(j->v[0], j->v[1], j->v[2], j->textured, j->gouraud, j->semi, j->raw, j->clut_x, j->clut_y, j->depth, j->tx, j->ty);
+        else if (j->kind == JOB_RECT)
+            rect_pass(j->x0, j->y0, j->w, j->h, j->u0, j->v0, j->clut_x, j->clut_y, j->r, j->g, j->b, j->textured, j->raw, j->semi, j->depth, j->tx, j->ty);
+        else
+            line1(j->v[0].x, j->v[0].y, j->c0, j->v[1].x, j->v[1].y, j->c1, j->gouraud, j->semi);
+    }
+}
+
+static void *worker_main(void *arg) {
+    int band = (int)(intptr_t)arg, seen = 0;
+    for (;;) {
+        pthread_mutex_lock(&job_mu);
+        while (job_gen == seen) pthread_cond_wait(&job_cv, &job_mu);
+        seen = job_gen;
+        pthread_mutex_unlock(&job_mu);
+        run_jobs(band, nthreads);
+        pthread_mutex_lock(&job_mu);
+        if (--jobs_left == 0) pthread_cond_signal(&done_cv);
+        pthread_mutex_unlock(&job_mu);
+    }
+    return NULL;
+}
+
+static void pool_init(void) {
+    static int ready;
+    if (ready) return;
+    ready = 1;
+    jobs = malloc(sizeof(Job) * MAX_JOBS);
+    int cpus = 1;
+#ifdef _WIN32
+    SYSTEM_INFO si; GetSystemInfo(&si); cpus = (int)si.dwNumberOfProcessors;
+#else
+    cpus = (int)sysconf(_SC_NPROCESSORS_ONLN);
+#endif
+    nthreads = cpus < 1 ? 1 : cpus > 16 ? 16 : cpus;
+    for (int i = 1; i < nthreads; i++) pthread_create(&workers[i], NULL, worker_main, (void *)(intptr_t)i);
+}
+
+/* Render all queued hi-res draws (main thread takes band 0). */
+void gpu_flush(void) {
+    if (!njobs) return;
+    if (nthreads > 1) {
+        pthread_mutex_lock(&job_mu);
+        jobs_left = nthreads - 1; job_gen++;
+        pthread_cond_broadcast(&job_cv);
+        pthread_mutex_unlock(&job_mu);
+    }
+    /* main thread draws band 0 with its own state saved/restored */
+    uint16_t *st = tgt; int sst = tgt_stride, sts = ts, a = tx1, b = ty1, c = tx2, d = ty2;
+    int m0 = tw_mask_x, m1 = tw_mask_y, m2 = tw_off_x, m3 = tw_off_y, ms = mask_set, mc = mask_check, sm = tp_semi;
+    run_jobs(0, nthreads);
+    tgt = st; tgt_stride = sst; ts = sts; tx1 = a; ty1 = b; tx2 = c; ty2 = d;
+    tw_mask_x = m0; tw_mask_y = m1; tw_off_x = m2; tw_off_y = m3; mask_set = ms; mask_check = mc; tp_semi = sm;
+    if (nthreads > 1) {
+        pthread_mutex_lock(&job_mu);
+        while (jobs_left) pthread_cond_wait(&done_cv, &job_mu);
+        pthread_mutex_unlock(&job_mu);
+    }
+    njobs = 0;
+}
+
 /* copy a native VRAM rectangle into the hi-res copy (nearest neighbour) */
 static void hires_sync(int x, int y, int w, int h) {
     if (S <= 1 || !hires) return;
+    gpu_flush();
     for (int j = 0; j < h; j++) {
         int vy = (y + j) & 511;
         for (int i = 0; i < w; i++) {
@@ -68,6 +187,8 @@ static void hires_sync(int x, int y, int w, int h) {
 void gpu_apply_scale(void) {
     int want = gpu_scale < 1 ? 1 : gpu_scale > 4 ? 4 : gpu_scale;
     if (want == S && (S == 1 || hires)) return;
+    gpu_flush();
+    pool_init();
     free(hires); hires = NULL; S = want;
     if (S > 1) {
         hires = malloc((size_t)1024 * S * 512 * S * 2);
@@ -132,7 +253,6 @@ static inline uint16_t shade(int x, int y, uint16_t t, int r, int g, int b, int 
 }
 
 /* ------------------------------------------------------------------ triangles */
-typedef struct { int x, y, r, g, b, u, v; } Vtx;
 
 static void triangle(Vtx a, Vtx b, Vtx c, int textured, int gouraud, int semi, int raw,
                      int clut_x, int clut_y, int depth, int tx, int ty) {
@@ -150,31 +270,63 @@ static void triangle(Vtx a, Vtx b, Vtx c, int textured, int gouraud, int semi, i
     if (maxy > ty2) maxy = ty2;
     int dith = dither && ts == 1 && (gouraud || (textured && !raw));
     if (ts == 1) gpu_draw_count++;
+    if (minx > maxx || miny > maxy) return;
+
+    /* Edge functions w_i(x,y) step by constant amounts per pixel/row, and
+     * every attribute is linear in (x,y): no divisions in the pixel loop. */
+    long e0x = -(long)(c.y - b.y), e0y = (long)(c.x - b.x);
+    long e1x = -(long)(a.y - c.y), e1y = (long)(a.x - c.x);
+    long e2x = -(long)(b.y - a.y), e2y = (long)(b.x - a.x);
+    long w0r = (long)(c.x - b.x) * (miny - b.y) - (long)(c.y - b.y) * (minx - b.x);
+    long w1r = (long)(a.x - c.x) * (miny - c.y) - (long)(a.y - c.y) * (minx - c.x);
+    long w2r = (long)(b.x - a.x) * (miny - a.y) - (long)(b.y - a.y) * (minx - a.x);
+    /* top-left rule: on an edge that isn't top/left the pixel is excluded */
+    int t0 = (c.y > b.y) || (c.y == b.y && c.x < b.x);
+    int t1 = (a.y > c.y) || (a.y == c.y && a.x < c.x);
+    int t2 = (b.y > a.y) || (b.y == a.y && b.x < a.x);
+    double inv = 1.0 / (double)area;
+    /* attribute = (w0*A + w1*B + w2*C) / area  ->  gradient per x and per y */
+#define GRAD(fa, fb, fc, dx, dy) double dx = (e0x * (double)(fa) + e1x * (double)(fb) + e2x * (double)(fc)) * inv, \
+                                        dy = (e0y * (double)(fa) + e1y * (double)(fb) + e2y * (double)(fc)) * inv
+    GRAD(a.r, b.r, c.r, drx, dry); GRAD(a.g, b.g, c.g, dgx, dgy); GRAD(a.b, b.b, c.b, dbx, dby);
+    GRAD(a.u, b.u, c.u, dux, duy); GRAD(a.v, b.v, c.v, dvx, dvy);
+#undef GRAD
+    double r0 = (w0r * (double)a.r + w1r * (double)b.r + w2r * (double)c.r) * inv;
+    double g0 = (w0r * (double)a.g + w1r * (double)b.g + w2r * (double)c.g) * inv;
+    double b0 = (w0r * (double)a.b + w1r * (double)b.b + w2r * (double)c.b) * inv;
+    double u0 = (w0r * (double)a.u + w1r * (double)b.u + w2r * (double)c.u) * inv;
+    double v0 = (w0r * (double)a.v + w1r * (double)b.v + w2r * (double)c.v) * inv;
+
     for (int y = miny; y <= maxy; y++) {
-        for (int x = minx; x <= maxx; x++) {
-            long w0 = (long)(c.x - b.x) * (y - b.y) - (long)(c.y - b.y) * (x - b.x);
-            long w1 = (long)(a.x - c.x) * (y - c.y) - (long)(a.y - c.y) * (x - c.x);
-            long w2 = (long)(b.x - a.x) * (y - a.y) - (long)(b.y - a.y) * (x - a.x);
-            if (w0 < 0 || w1 < 0 || w2 < 0) continue;
-            /* top-left fill rule: pixels exactly on right/bottom edges aren't drawn */
-            if (w0 == 0 && !((c.y > b.y) || (c.y == b.y && c.x < b.x))) continue;
-            if (w1 == 0 && !((a.y > c.y) || (a.y == c.y && a.x < c.x))) continue;
-            if (w2 == 0 && !((b.y > a.y) || (b.y == a.y && b.x < a.x))) continue;
+        /* exact span on this row: each edge gives w = wr + ex*k >= 0 */
+        int k0 = 0, k1 = maxx - minx;
+        long ws[3] = {w0r, w1r, w2r}, es[3] = {e0x, e1x, e2x};
+        for (int e = 0; e < 3 && k0 <= k1; e++) {
+            if (es[e] == 0) { if (ws[e] < 0) k0 = k1 + 1; continue; }
+            if (es[e] > 0) { if (ws[e] < 0) { long k = (-ws[e] + es[e] - 1) / es[e]; if (k > k0) k0 = (int)k; } }
+            else { long k = ws[e] >= 0 ? ws[e] / -es[e] : -1; if (k < k1) k1 = (int)k; }
+        }
+        if (k0 > k1) goto next_row;
+        {
+        long w0 = w0r + e0x * k0, w1 = w1r + e1x * k0, w2 = w2r + e2x * k0;
+        double rr = r0 + drx * k0, gg = g0 + dgx * k0, bb = b0 + dbx * k0, uu = u0 + dux * k0, vv = v0 + dvx * k0;
+        for (int x = minx + k0; x <= minx + k1; x++, w0 += e0x, w1 += e1x, w2 += e2x,
+                                          rr += drx, gg += dgx, bb += dbx, uu += dux, vv += dvx) {
+            if ((w0 | w1 | w2) < 0) continue;
+            if ((w0 == 0 && !t0) || (w1 == 0 && !t1) || (w2 == 0 && !t2)) continue;
             int r = a.r, g = a.g, bl = a.b;
-            if (gouraud) {
-                r = (int)((w0 * a.r + w1 * b.r + w2 * c.r) / area);
-                g = (int)((w0 * a.g + w1 * b.g + w2 * c.g) / area);
-                bl = (int)((w0 * a.b + w1 * b.b + w2 * c.b) / area);
-            }
+            if (gouraud) { r = (int)(rr + 1e-6); g = (int)(gg + 1e-6); bl = (int)(bb + 1e-6); }
             uint16_t t = 0;
             if (textured) {
-                int u = (int)((w0 * a.u + w1 * b.u + w2 * c.u) / area);
-                int v = (int)((w0 * a.v + w1 * b.v + w2 * c.v) / area);
-                t = texel(u, v, clut_x, clut_y, depth, tx, ty);
+                t = texel((int)(uu + 1e-6), (int)(vv + 1e-6), clut_x, clut_y, depth, tx, ty);
                 if (t == 0) continue;
             }
             plot(x, y, shade(x, y, t, r, g, bl, textured, raw, dith), semi && (!textured || (t & 0x8000)));
         }
+        }
+    next_row:
+        w0r += e0y; w1r += e1y; w2r += e2y;
+        r0 += dry; g0 += dgy; b0 += dby; u0 += duy; v0 += dvy;
     }
 }
 
@@ -207,14 +359,17 @@ static void polygon(void) {
     /* hardware rejects polygons spanning >= 1024 x 512 */
     for (int i = 0; i < nv; i++) for (int j = 0; j < nv; j++)
         if (abs(v[i].x - v[j].x) >= 1024 || abs(v[i].y - v[j].y) >= 512) return;
-    for (int pass = 0; pass < (S > 1 ? 2 : 1); pass++) {
-        Vtx w[4];
-        if (pass == 0) target_native(); else target_hires();
-        for (int i = 0; i < nv; i++) { w[i] = v[i]; w[i].x *= ts; w[i].y *= ts; }
-        triangle(w[0], w[1], w[2], tex, gouraud, semi, raw, clut_x, clut_y, depth, tx, ty);
-        if (quad) triangle(w[1], w[2], w[3], tex, gouraud, semi, raw, clut_x, clut_y, depth, tx, ty);
-    }
     target_native();
+    triangle(v[0], v[1], v[2], tex, gouraud, semi, raw, clut_x, clut_y, depth, tx, ty);
+    if (quad) triangle(v[1], v[2], v[3], tex, gouraud, semi, raw, clut_x, clut_y, depth, tx, ty);
+    if (S > 1 && hires) {
+        for (int t = 0; t < (quad ? 2 : 1); t++) {
+            Job *j = job_new(JOB_TRI);
+            for (int i = 0; i < 3; i++) { j->v[i] = v[t + i]; j->v[i].x *= S; j->v[i].y *= S; }
+            j->textured = (uint8_t)tex; j->gouraud = (uint8_t)!!gouraud; j->semi = (uint8_t)!!semi; j->raw = (uint8_t)raw;
+            j->clut_x = clut_x; j->clut_y = clut_y; j->depth = (uint8_t)depth; j->tx = tx; j->ty = ty;
+        }
+    }
 }
 
 /* ------------------------------------------------------------------ rectangles */
@@ -234,33 +389,51 @@ static void rectangle(void) {
     if (size == 0) { w = cmd[k] & 0x3FF; h = (cmd[k] >> 16) & 0x1FF; }
     else if (size == 1) w = h = 1; else if (size == 2) w = h = 8; else w = h = 16;
     gpu_draw_count++;
-    for (int pass = 0; pass < (S > 1 ? 2 : 1); pass++) {
-        if (pass == 0) target_native(); else target_hires();
-        for (int y = 0; y < h * ts; y++) {
-            int py = y0 * ts + y;
-            if (py < ty1 || py > ty2) continue;
-            for (int x = 0; x < w * ts; x++) {
+    target_native();
+    rect_pass(x0, y0, w, h, u0, v0, clut_x, clut_y, r, g, b, tex, raw, semi, tp_depth, tp_x, tp_y);
+    if (S > 1 && hires) {
+        Job *j = job_new(JOB_RECT);
+        j->x0 = x0; j->y0 = y0; j->w = w; j->h = h; j->u0 = u0; j->v0 = v0; j->clut_x = clut_x; j->clut_y = clut_y;
+        j->r = r; j->g = g; j->b = b; j->textured = (uint8_t)tex; j->raw = (uint8_t)raw; j->semi = (uint8_t)!!semi;
+        j->depth = (uint8_t)tp_depth; j->tx = tp_x; j->ty = tp_y;
+    }
+}
+
+/* draw a rectangle into the current target (scaled by ts) */
+static void rect_pass(int x0, int y0, int w, int h, int u0, int v0, int clut_x, int clut_y,
+                      int r, int g, int b, int tex, int raw, int semi, int depth, int tx, int ty) {
+    {
+        int ya = ty1 - y0 * ts, yb = ty2 - y0 * ts, xa = tx1 - x0 * ts, xb = tx2 - x0 * ts;
+        if (ya < 0) ya = 0;
+        if (yb > h * ts - 1) yb = h * ts - 1;
+        if (xa < 0) xa = 0;
+        if (xb > w * ts - 1) xb = w * ts - 1;
+        uint16_t flat = tex ? 0 : shade(0, 0, 0, r, g, b, 0, 0, 0);
+        for (int y = ya; y <= yb; y++) {
+            int py = y0 * ts + y, tv = v0 + y / ts;
+            for (int x = xa; x <= xb; x++) {
                 int px = x0 * ts + x;
-                if (px < tx1 || px > tx2) continue;
-                uint16_t t = 0;
-                if (tex) { t = texel(u0 + x / ts, v0 + y / ts, clut_x, clut_y, tp_depth, tp_x, tp_y); if (!t) continue; }
-                plot(px, py, shade(px, py, t, r, g, b, tex, raw, 0), semi && (!tex || (t & 0x8000)));
+                if (!tex) { plot(px, py, flat, semi); continue; }
+                uint16_t t = texel(u0 + x / ts, tv, clut_x, clut_y, depth, tx, ty);
+                if (!t) continue;
+                plot(px, py, shade(px, py, t, r, g, b, tex, raw, 0), semi && (t & 0x8000));
             }
         }
     }
-    target_native();
 }
 
+
 /* ------------------------------------------------------------------ lines */
-static void line1(int x0, int y0, uint32_t c0, int x1, int y1, uint32_t c1, int gouraud, int semi);
 static void line(int x0, int y0, uint32_t c0, int x1, int y1, uint32_t c1, int gouraud, int semi) {
     if (abs(x1 - x0) >= 1024 || abs(y1 - y0) >= 512) return;
     gpu_draw_count++;
-    for (int pass = 0; pass < (S > 1 ? 2 : 1); pass++) {
-        if (pass == 0) target_native(); else target_hires();
-        line1(x0 * ts, y0 * ts, c0, x1 * ts, y1 * ts, c1, gouraud, semi);
-    }
     target_native();
+    line1(x0, y0, c0, x1, y1, c1, gouraud, semi);
+    if (S > 1 && hires) {
+        Job *j = job_new(JOB_LINE);
+        j->v[0].x = x0 * S; j->v[0].y = y0 * S; j->v[1].x = x1 * S; j->v[1].y = y1 * S;
+        j->c0 = c0; j->c1 = c1; j->gouraud = (uint8_t)!!gouraud; j->semi = (uint8_t)!!semi;
+    }
 }
 static void line1(int x0, int y0, uint32_t c0, int x1, int y1, uint32_t c1, int gouraud, int semi) {
     int dx = abs(x1 - x0), dy = abs(y1 - y0), n = dx > dy ? dx : dy;
@@ -325,6 +498,7 @@ static void execute(void) {
             }
         }
         if (S > 1 && hires) {                 /* copy the hi-res pixels too */
+            gpu_flush();
             static uint16_t *row; static size_t rowcap;
             size_t need = (size_t)w * S;
             if (need > rowcap) { free(row); row = malloc(need * 2); rowcap = need; }
@@ -459,6 +633,7 @@ void gpu_frame_rgb(uint32_t *out, int *w_out, int *h_out) {
     if (disp_mode & 4) lines *= 2;
     if (lines > 0 && lines < h) h = lines;
     int rgb24 = (disp_mode >> 4) & 1;
+    gpu_flush();
     if (S > 1 && hires && !rgb24) {
         *w_out = w * S; *h_out = h * S;
         if (display_disabled) { memset(out, 0, (size_t)w * S * h * S * 4); return; }
