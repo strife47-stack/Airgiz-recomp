@@ -11,6 +11,13 @@
 extern int psx_trace_hw;
 extern const PsxModule *psx_current;
 extern int psx_irq_line(void);
+int memcard_info(uint32_t port); int memcard_load(uint32_t port);
+int memcard_read(uint32_t port, uint32_t sector, uint8_t *buf);
+int memcard_write(uint32_t port, uint32_t sector, const uint8_t *buf);
+int memcard_open(const char *path, uint32_t mode); int memcard_rw(int fd, uint8_t *buf, int len, int write);
+int memcard_seek(int fd, int off, int whence); void memcard_close(int fd);
+int memcard_firstfile(const char *path, uint8_t *de); int memcard_nextfile(uint8_t *de);
+int memcard_erase(const char *path); int memcard_format(void);
 int psx_trace_bios = 0;
 
 /* ---------------------------------------------------------------- helpers */
@@ -158,6 +165,7 @@ static int pad_on;
 extern uint16_t pad_buttons[2];
 
 void bios_pad_vblank(void) {
+    { extern void memcard_vblank(void); memcard_vblank(); }
     if (!pad_on) return;
     for (int p = 0; p < 2; p++) {
         if (!pad_buf[p]) continue;
@@ -170,8 +178,23 @@ void bios_pad_vblank(void) {
 /* ---------------------------------------------------------------- heap / events / files */
 static uint32_t heap_cur, heap_end;
 static uint32_t rand_seed = 1;
-static uint32_t events[64][3];   /* class, spec, status */
 static int nevents;
+static uint32_t events[64][5];   /* class, spec, status, mode, func */
+static CPU *event_cpu;
+
+/* Signal an event like the BIOS does: callback events run their handler,
+ * the others become "ready" for TestEvent/WaitEvent. */
+void bios_deliver_event(uint32_t cls, uint32_t spec) {
+    for (int i = 0; i < nevents; i++) {
+        if (events[i][0] != cls || events[i][1] != spec) continue;
+        if (events[i][3] == 0x1000 && events[i][4] && event_cpu) {
+            CPU saved = *event_cpu;
+            psx_call(event_cpu, events[i][4]);
+            *event_cpu = saved;
+        } else events[i][2] |= 0x4000;
+    }
+}
+void bios_deliver_event(uint32_t cls, uint32_t spec);
 static struct { uint32_t lba, size, pos; int used; } files[16];
 
 static void printf_impl(CPU *c, uint32_t fmt_addr, int first_arg) {
@@ -246,6 +269,8 @@ static void bios_a(CPU *c, uint32_t fn) {
     case 0x49: gpu_gp0(A0); break;                               /* GPU_cw */
     case 0x72: case 0x54: case 0x56: case 0x96: case 0xA2: case 0xA3: V0 = 1; break; /* CD init/remove */
     case 0x9F: break;                                            /* SetMem */
+    case 0xAB: event_cpu = c; V0 = (uint32_t)memcard_info(A0); break;   /* _card_info */
+    case 0xAC: event_cpu = c; V0 = (uint32_t)memcard_load(A0); break;   /* _card_load */
     case 0xA1: fprintf(stderr, "[bios] SystemError(%c, %u)\n", (char)A0, A1); exit(1);
     default:
         if (psx_trace_bios) fprintf(stderr, "[bios] A(%02X) not implemented\n", fn);
@@ -256,13 +281,16 @@ static void bios_a(CPU *c, uint32_t fn) {
 static void bios_b(CPU *c, uint32_t fn) {
     switch (fn) {
     case 0x00: { uint32_t n = (A0 + 7) & ~7u; V0 = heap_end ? (heap_end -= n) : 0x8000E000; break; }
-    case 0x07: for (int i = 0; i < nevents; i++) if (events[i][0] == A0 && events[i][1] == A1) events[i][2] |= 0x4000; break;
+    case 0x07: event_cpu = c; bios_deliver_event(A0, A1); break;      /* DeliverEvent */
     case 0x08: if (nevents < 64) { events[nevents][0] = A0; events[nevents][1] = A1; events[nevents][2] = 0;
+                 events[nevents][3] = A2; events[nevents][4] = A3;
+                 if (psx_trace_bios) fprintf(stderr, "[bios] OpenEvent class=%08X spec=%04X mode=%04X func=%08X -> %d\n", A0, A1, A2, A3, nevents);
                  V0 = 0xF1000000 | nevents++; } else V0 = 0xFFFFFFFF; break; /* OpenEvent */
     case 0x09: case 0x0C: case 0x0D: V0 = 1; break;               /* Close/Enable/DisableEvent */
     case 0x0A: V0 = 1; break;                                     /* WaitEvent */
     case 0x0B: {                                                  /* TestEvent */
         int i = A0 & 0xFFFF; V0 = 0;
+        if (psx_trace_bios) { static int n; if (n++ < 20) fprintf(stderr, "[bios] TestEvent %d (class %08X spec %04X) status %04X\n", i, i < nevents ? events[i][0] : 0, i < nevents ? events[i][1] : 0, i < nevents ? events[i][2] : 0); }
         if (i < nevents && (events[i][2] & 0x4000)) { events[i][2] &= ~0x4000u; V0 = 1; }
         break;
     }
@@ -270,18 +298,38 @@ static void bios_b(CPU *c, uint32_t fn) {
     case 0x13: pad_on = 1; V0 = 1; break;                            /* StartPad */
     case 0x14: pad_on = 0; V0 = 1; break;                            /* StopPad */
     case 0x15: case 0x4A: case 0x4B: case 0x4C: case 0x5B: V0 = 1; break;
+    case 0x4E: if (psx_trace_bios) fprintf(stderr, "[card] read sector %u\n", A1);
+               event_cpu = c; V0 = (uint32_t)memcard_read(A0, A1, (uint8_t *)str(A2)); break;   /* _card_read */
+    case 0x4F: event_cpu = c; V0 = (uint32_t)memcard_write(A0, A1, (uint8_t *)str(A2)); break;  /* _card_write */
+    case 0x50: V0 = 1; break;                                     /* _new_card */
+    case 0x5C: V0 = 0x11; break;                                  /* _card_status: ready */
+    case 0x5D: V0 = 1; break;                                     /* _card_wait */
+    case 0x41: V0 = (uint32_t)memcard_format(); break;            /* format("bu00:") */
+    case 0x42: V0 = memcard_firstfile(str(A0), (uint8_t *)str(A1)) ? A1 : 0; break; /* firstfile */
+    case 0x43: V0 = memcard_nextfile((uint8_t *)str(A0)) ? A0 : 0; break;            /* nextfile */
+    case 0x45: V0 = (uint32_t)memcard_erase(str(A0)); break;      /* erase */
     case 0x17: if (in_irq) longjmp(irq_return, 1); break;         /* ReturnFromException */
     case 0x18: custom_exit = 0; break;
     case 0x19: custom_exit = A0; break;                           /* SetCustomExitFromException */
     case 0x32: {                                                  /* open */
+        if (!strncasecmp(str(A0), "bu", 2)) {                    /* memory card file */
+            event_cpu = c;
+            int cfd = memcard_open(str(A0), A1);
+            if (psx_trace_bios) fprintf(stderr, "[card] open(%s, %08X) = %d\n", str(A0), A1, cfd);
+            V0 = cfd < 0 ? 0xFFFFFFFF : (uint32_t)(cfd + 16);
+            break;
+        }
         int fd = -1;
         for (int i = 3; i < 16; i++) if (!files[i].used) { fd = i; break; }
         if (fd >= 0 && disc_find(str(A0), &files[fd].lba, &files[fd].size)) { files[fd].used = 1; files[fd].pos = 0; V0 = (uint32_t)fd; }
         else V0 = 0xFFFFFFFF;
         break;
     }
-    case 0x33: if (A0 < 16 && files[A0].used) { files[A0].pos = A2 == 0 ? A1 : A2 == 1 ? files[A0].pos + A1 : files[A0].size + A1; V0 = files[A0].pos; } break;
+    case 0x33: if (A0 >= 16 && A0 < 24) { V0 = (uint32_t)memcard_seek((int)A0 - 16, (int)A1, (int)A2); break; }
+               if (A0 < 16 && files[A0].used) { files[A0].pos = A2 == 0 ? A1 : A2 == 1 ? files[A0].pos + A1 : files[A0].size + A1; V0 = files[A0].pos; } break;
     case 0x34: {                                                  /* read */
+        if (A0 >= 16 && A0 < 24) { event_cpu = c; V0 = (uint32_t)memcard_rw((int)A0 - 16, (uint8_t *)str(A1), (int)A2, 0);
+            if (psx_trace_bios) fprintf(stderr, "[card] read(%u, %u) = %d\n", A0, A2, (int)V0); break; }
         if (A0 >= 16 || !files[A0].used) { V0 = 0xFFFFFFFF; break; }
         uint32_t n = A2, done = 0; uint8_t sec[2048];
         if (files[A0].pos + n > files[A0].size) n = files[A0].size - files[A0].pos;
@@ -293,8 +341,10 @@ static void bios_b(CPU *c, uint32_t fn) {
         }
         files[A0].pos += n; V0 = n; break;
     }
-    case 0x35: if (A0 == 1) fwrite(str(A1), 1, A2, stderr); V0 = A2; break; /* write */
-    case 0x36: if (A0 < 16) files[A0].used = 0; V0 = A0; break;
+    case 0x35: if (A0 >= 16 && A0 < 24) { event_cpu = c; V0 = (uint32_t)memcard_rw((int)A0 - 16, (uint8_t *)str(A1), (int)A2, 1);
+                   if (psx_trace_bios) fprintf(stderr, "[card] write(%u, %u) = %d\n", A0, A2, (int)V0); break; }
+               if (A0 == 1) fwrite(str(A1), 1, A2, stderr); V0 = A2; break; /* write */
+    case 0x36: if (A0 >= 16 && A0 < 24) memcard_close((int)A0 - 16); else if (A0 < 16) files[A0].used = 0; V0 = A0; break;
     case 0x3D: fputc((int)(A0 & 0xFF), stderr); break;
     case 0x3F: fprintf(stderr, "%s\n", str(A0)); break;
     case 0x51: V0 = 0xFFFFFFFF; break;                           /* Krom2RawAdd: no kanji ROM font */

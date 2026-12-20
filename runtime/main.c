@@ -51,6 +51,7 @@ int main(int argc, char **argv) {
     bios_init_tables();
     { extern void platform_init(void); platform_init(); }
     { extern void gte_init(void); gte_init(); }
+    { extern void memcard_init(const char *); extern const char *platform_data_dir(void); memcard_init(platform_data_dir()); }
     hw_init();
     psx_run(&cpu, boot);
     return 0;

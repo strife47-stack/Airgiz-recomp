@@ -244,6 +244,15 @@ int platform_find_disc(char *out, int n) {
     return 0;
 }
 
+/* Folder for saves/settings: next to the program (current folder if unknown). */
+const char *platform_data_dir(void) {
+    static char dir[1024];
+#ifndef AIRGIZ_NO_SDL
+    if (!dir[0]) { char *b = SDL_GetBasePath(); if (b) { snprintf(dir, sizeof dir, "%s", b); SDL_free(b); } }
+#endif
+    return dir;
+}
+
 void platform_error(const char *msg) {
     fprintf(stderr, "%s\n", msg);
 #ifndef AIRGIZ_NO_SDL
