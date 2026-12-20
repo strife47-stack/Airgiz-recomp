@@ -70,8 +70,9 @@ void psx_poll_cycles(CPU *c, uint32_t n) {
             extern uint32_t gpu_draw_count, cd_sectors_read, gpu_display_info(char *, int);
             extern const PsxModule *psx_current;
             char d[96]; gpu_display_info(d, sizeof d);
-            fprintf(stderr, "[stats] %3us  %-6s draws/s=%-6u cd sectors=%u  %s\n", frame_count / 60,
-                    psx_current ? psx_current->name : "?", gpu_draw_count, cd_sectors_read, d);
+            extern uint32_t spu_xa_count;
+            fprintf(stderr, "[stats] %3us  %-6s draws/s=%-6u cd sectors=%u xa=%u  %s\n", frame_count / 60,
+                    psx_current ? psx_current->name : "?", gpu_draw_count, cd_sectors_read, spu_xa_count, d);
             gpu_draw_count = 0;
         }
     }
@@ -146,7 +147,9 @@ static void dma_run(int ch) {
         uint32_t n = (bcr & 0xFFFF) * ((bcr >> 16) ? (bcr >> 16) : 1);
         if (psx_trace_hw) fprintf(stderr, "[dma] cd -> %08X, %u bytes\n", madr, n * 4);
         cd_dma(&psx_ram[madr], n * 4);
-    } else if (ch == 4) { /* SPU: accepted and ignored until phase 4 */
+    } else if (ch == 4) { /* SPU */
+        uint32_t n = (bcr & 0xFFFF) * ((bcr >> 16) ? (bcr >> 16) : 1);
+        spu_dma(&psx_ram[madr], n * 4, chcr & 1);
     } else if (psx_trace_hw) {
         fprintf(stderr, "[dma] channel %d mode %d not implemented\n", ch, mode);
     }

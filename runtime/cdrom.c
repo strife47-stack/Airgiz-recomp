@@ -4,6 +4,7 @@
 #include "gpu.h"
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 
 extern int psx_trace_hw;
 
@@ -15,6 +16,7 @@ static uint8_t resp[16]; static int resp_n, resp_pos;
 static uint8_t int_enable = 0x1F, int_flag;
 static CdEvent queue[8]; static int qn;
 static uint8_t mode, stat = 0x02; /* motor on */
+static uint8_t filt_file, filt_chan; static int cd_muted;
 static uint32_t setloc_lba, read_lba;
 static int reading;
 static uint64_t next_sector_ns;
@@ -54,7 +56,9 @@ static void command(uint8_t cmd) {
     case 0x0A:                                                         /* Init */
         ack1(50000); mode = 0; reading = 0; stat = 0x02; s = stat;
         push(2, &s, 1, 2000000); break;
-    case 0x0B: case 0x0C: case 0x0D: ack1(50000); break;               /* Mute/Demute/Setfilter */
+    case 0x0B: cd_muted = 1; ack1(50000); break;                      /* Mute */
+    case 0x0C: cd_muted = 0; ack1(50000); break;                      /* Demute */
+    case 0x0D: filt_file = params[0]; filt_chan = params[1]; ack1(50000); break; /* Setfilter */
     case 0x0E: mode = params[0]; ack1(50000); break;                   /* Setmode */
     case 0x10: { uint8_t r[8]; memcpy(r, sector + 12, 4); memcpy(r + 4, sector + 16, 4); push(3, r, 8, 50000); break; } /* GetlocL */
     case 0x11: { uint32_t l = read_lba + 150; uint8_t r[8] = {1, 1, bin2bcd(0), bin2bcd(0), 0,
@@ -86,6 +90,9 @@ void cd_tick(uint64_t now) {
         disc_read_raw(read_lba++, sector); cd_sectors_read++;
         /* Mode bit 6: XA-ADPCM audio sectors go to the SPU, not to the CPU */
         int audio = (mode & 0x40) && (sector[18] & 0x04);
+        if (audio && !cd_muted && (!(mode & 0x08) || (sector[16] == filt_file && sector[17] == filt_chan)))
+            { if (getenv("AIRGIZ_XADBG")) { static int n; if (n++ < 40) fprintf(stderr, "[xa] lba %u mode %02X filter %d/%d sector file %d chan %d coding %02X\n", read_lba - 1, mode, filt_file, filt_chan, sector[16], sector[17], sector[19]); }
+              spu_xa_sector(sector); }
         if (!audio) {
             if (psx_trace_hw) fprintf(stderr, "[cd] %8.3fms sector %u ready (mode %02X)\n", now / 1e6, read_lba - 1, mode);
             sector_ready = 1; uint8_t s = stat; push(1, &s, 1, 0);

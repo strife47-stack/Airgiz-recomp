@@ -30,6 +30,9 @@ void pad_write(int reg, uint32_t v, int size);
 /* Sound */
 uint32_t spu_read(uint32_t addr, int size);
 void spu_write(uint32_t addr, uint32_t v, int size);
+void spu_dma(uint8_t *mem, uint32_t bytes, int to_spu);
+void spu_render(int16_t *out, int frames);
+void spu_xa_sector(const uint8_t *raw);
 
 /* Disc image */
 int disc_open(const char *path);

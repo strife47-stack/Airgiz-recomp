@@ -16,7 +16,7 @@ committed or shared.
 | 2 | BIOS, interrupts + vsync, timers, DMA, CD-ROM, virtual clock paced to 60 Hz | ✅ |
 | 3 | Software GPU renderer (native res), GTE, SDL2 window, keyboard + gamepad (BIOS pads and the SIO port) | ✅ menus and 3D fights run; fight → game over → menu loop works |
 | 3 | MDEC movie decoder | ⚠️ decodes, but intro movies stall (stream timing bug); movies are skipped by default (`--movies` to try them) |
-| 4 | Audio: SPU, XA music | ⏳ |
+| 4 | Audio: SPU (24 ADPCM voices, ADSR), XA music from CD, SDL output | ✅ (no reverb, noise or pitch modulation yet) |
 | 5 | Settings menu: resolution scaling, window/fullscreen, filtering, frame limit, volume, controls | ⏳ |
 | 6 | Game patches: widescreen, 60fps | ⏳ |
 
@@ -60,7 +60,7 @@ Debug options: `--headless`, `--stats` (once-a-second status), `--trace-bios`,
 `--trace-hw`, `--fast` (no 60 Hz pacing). Env: `AIRGIZ_SCREENSHOTS=<dir>`
 (+ `AIRGIZ_SCREENSHOT_EVERY=<frames>`), `AIRGIZ_INPUT="600:start,610:-"`
 (scripted buttons), `AIRGIZ_VRAMDUMP=<dir>`, `AIRGIZ_WATCH=<hexlo>-<hexhi>`
-(log writes to a RAM range), `AIRGIZ_MDECDBG=1`.
+(log writes to a RAM range), `AIRGIZ_MDECDBG=1`, `AIRGIZ_WAV=<file.wav>` (record audio), `AIRGIZ_SPUONLY=voices|xa`.
 
 ## Programs on the disc
 

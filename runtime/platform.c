@@ -23,6 +23,50 @@ int platform_headless;
 static uint32_t frame_rgb[640 * 512];
 static uint32_t frames;
 
+/* ------------------------------------------------------------ audio
+ * One video frame of sound (44100 / 59.94 samples) is produced per vblank. */
+static FILE *wav; static uint32_t wav_bytes;
+static double audio_acc;
+int audio_volume = 100;          /* percent; the settings menu will expose this */
+#ifndef AIRGIZ_NO_SDL
+static SDL_AudioDeviceID audio_dev;
+#endif
+
+static void wav_header(void) {
+    uint32_t rate = 44100, byterate = 44100 * 4, sz = wav_bytes;
+    fseek(wav, 0, SEEK_SET);
+    fwrite("RIFF", 1, 4, wav); uint32_t riff = 36 + sz; fwrite(&riff, 4, 1, wav);
+    fwrite("WAVEfmt ", 1, 8, wav); uint32_t fmtlen = 16; fwrite(&fmtlen, 4, 1, wav);
+    uint16_t pcm = 1, ch = 2, align = 4, bits = 16;
+    fwrite(&pcm, 2, 1, wav); fwrite(&ch, 2, 1, wav); fwrite(&rate, 4, 1, wav); fwrite(&byterate, 4, 1, wav);
+    fwrite(&align, 2, 1, wav); fwrite(&bits, 2, 1, wav);
+    fwrite("data", 1, 4, wav); fwrite(&sz, 4, 1, wav);
+    fseek(wav, 0, SEEK_END);
+}
+static void wav_close(void) { if (wav) { wav_header(); fclose(wav); wav = NULL; } }
+
+static void audio_frame(void) {
+    static int16_t buf[2048 * 2];
+    audio_acc += 44100.0 / 59.94;
+    int n = (int)audio_acc; audio_acc -= n;
+    if (n > 2048) n = 2048;
+    spu_render(buf, n);
+    if (audio_volume != 100) for (int i = 0; i < n * 2; i++) buf[i] = (int16_t)(buf[i] * audio_volume / 100);
+    static int wav_checked;
+    if (!wav_checked) {
+        wav_checked = 1;
+        const char *w = getenv("AIRGIZ_WAV");
+        if (w && (wav = fopen(w, "wb"))) { wav_header(); atexit(wav_close); }
+    }
+    if (wav) { fwrite(buf, 4, (size_t)n, wav); wav_bytes += (uint32_t)n * 4; if (frames % 60 == 0) wav_header(); }
+#ifndef AIRGIZ_NO_SDL
+    if (audio_dev) {
+        /* keep latency low: drop a frame if more than ~100 ms is queued */
+        if (SDL_GetQueuedAudioSize(audio_dev) < 44100 * 4 / 10) SDL_QueueAudio(audio_dev, buf, (Uint32)n * 4);
+    }
+#endif
+}
+
 /* ------------------------------------------------------------ screenshots */
 static void save_ppm(const char *path, const uint32_t *px, int w, int h) {
     FILE *f = fopen(path, "wb");
@@ -129,6 +173,13 @@ void platform_init(void) {
     renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED);
     if (!window || !renderer) { fprintf(stderr, "[platform] no window: %s\n", SDL_GetError()); platform_headless = 1; return; }
     SDL_RenderSetLogicalSize(renderer, 960, 720);   /* keep 4:3 with letterboxing */
+    if (SDL_InitSubSystem(SDL_INIT_AUDIO) == 0) {
+        SDL_AudioSpec want = {0}, have;
+        want.freq = 44100; want.format = AUDIO_S16SYS; want.channels = 2; want.samples = 1024;
+        audio_dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
+        if (audio_dev) SDL_PauseAudioDevice(audio_dev, 0);
+        else fprintf(stderr, "[platform] no audio device: %s\n", SDL_GetError());
+    }
     for (int i = 0; i < SDL_NumJoysticks(); i++) if (SDL_IsGameController(i)) { pad = SDL_GameControllerOpen(i); break; }
 }
 
@@ -202,5 +253,6 @@ void platform_error(const char *msg) {
 
 void platform_present(void) {
     frames++;
+    audio_frame();
     if (platform_headless) headless_present(); else sdl_present();
 }
