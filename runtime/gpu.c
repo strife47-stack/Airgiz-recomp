@@ -75,6 +75,7 @@ static void rect_pass(int x0, int y0, int w, int h, int u0, int v0, int clut_x, 
 static void line1(int x0, int y0, uint32_t c0, int x1, int y1, uint32_t c1, int gouraud, int semi);
 
 /* rows of native VRAM changed since the last GPU upload */
+uint32_t gpu_flips;   /* display buffer swaps: the game's own frame rate */
 int vram_dirty_y0 = 0, vram_dirty_y1 = 511;
 static void vram_dirty(int y, int h) {
     if (h <= 0) return;
@@ -596,7 +597,7 @@ void gpu_gp1(uint32_t w) {
     case 0x00: ncmd = 0; xfer_dir = 0; pl_active = 0; display_disabled = 1; break;
     case 0x01: ncmd = 0; xfer_dir = 0; pl_active = 0; break;
     case 0x03: display_disabled = w & 1; break;
-    case 0x05: disp_x = w & 0x3FE; disp_y = (w >> 10) & 0x1FF; break;
+    case 0x05: { int nx = w & 0x3FE, ny = (w >> 10) & 0x1FF; disp_x = nx; disp_y = ny; } break;
     case 0x06: disp_x1 = w & 0xFFF; disp_x2 = (w >> 12) & 0xFFF; break;
     case 0x07: disp_y1 = w & 0x3FF; disp_y2 = (w >> 10) & 0x3FF; break;
     case 0x08: disp_mode = w & 0xFF; break;

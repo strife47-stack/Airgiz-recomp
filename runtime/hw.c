@@ -74,9 +74,10 @@ void psx_poll_cycles(CPU *c, uint32_t n) {
             extern const PsxModule *psx_current;
             char d[96]; gpu_display_info(d, sizeof d);
             extern uint32_t spu_xa_count;
-            fprintf(stderr, "[stats] %3us  %-6s draws/s=%-6u cd sectors=%u xa=%u  %s\n", frame_count / 60,
-                    psx_current ? psx_current->name : "?", gpu_draw_count, cd_sectors_read, spu_xa_count, d);
-            gpu_draw_count = 0;
+            extern uint32_t gpu_flips;
+            fprintf(stderr, "[stats] %3us  %-6s lists/s=%-3u draws/s=%-6u cd sectors=%u xa=%u  %s\n", frame_count / 60,
+                    psx_current ? psx_current->name : "?", gpu_flips, gpu_draw_count, cd_sectors_read, spu_xa_count, d);
+            gpu_draw_count = 0; gpu_flips = 0;
         }
     }
     cd_tick(now);
@@ -115,6 +116,7 @@ static void dma_run(int ch) {
         }
     } else if (ch == 2) { /* GPU */
         if (mode == 2) { /* linked list */
+            { extern uint32_t gpu_flips; gpu_flips++; }
             uint32_t addr = madr, guard = 0;
             while (guard++ < 0x100000) {
                 uint32_t hdr; memcpy(&hdr, &psx_ram[addr & 0x1FFFFC], 4);
