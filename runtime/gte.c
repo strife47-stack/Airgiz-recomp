@@ -126,6 +126,7 @@ static uint32_t sat_sz(int64_t v) {
     return (uint32_t)v;
 }
 
+int gte_widescreen;   /* setting */
 static int32_t sat_sxy(int axis, int64_t v) {
     if (v < -0x400) { flag |= 1u << (14 - axis); return -0x400; }
     if (v > 0x3FF) { flag |= 1u << (14 - axis); return 0x3FF; }
@@ -200,7 +201,8 @@ static void rtp(CPU *c, int n, int last) {
     }
     push_sz(c, raw3 >> 12);
     uint32_t div = divide(CR(26) & 0xFFFF, D(19));
-    int64_t x = mac0_check((int64_t)div * ir[1] + (int32_t)CR(24));
+    /* widescreen: squeeze 3D horizontally by 3/4 so a 16:9 display shows a wider view */
+    int64_t x = mac0_check((gte_widescreen ? ((int64_t)div * ir[1]) * 3 / 4 : (int64_t)div * ir[1]) + (int32_t)CR(24));
     int64_t y = mac0_check((int64_t)div * ir[2] + (int32_t)CR(25));
     int32_t sx = sat_sxy(0, x >> 16), sy = sat_sxy(1, y >> 16);
     D(12) = D(13); D(13) = D(14); D(14) = (uint32_t)(sx & 0xFFFF) | (uint32_t)sy << 16; D(15) = D(14);

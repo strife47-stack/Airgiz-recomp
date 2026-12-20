@@ -168,12 +168,13 @@ static void apply_display_settings(void) {
     reverb_on = s->reverb;
     audio_volume = s->volume;
     { extern int cd_fast_load, spu_music_volume, gl_tex_filter;
-      cd_fast_load = s->fast_load; spu_music_volume = s->music_volume; gl_tex_filter = s->tex_filter; }
+      cd_fast_load = s->fast_load; spu_music_volume = s->music_volume; gl_tex_filter = s->tex_filter;
+      extern int gl_widescreen, gte_widescreen; gl_widescreen = gte_widescreen = s->widescreen; }
     if (use_gl) SDL_GL_SetSwapInterval(s->vsync ? 1 : 0);
     SDL_SetWindowFullscreen(window, s->fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
     if (renderer) {
         if (s->stretch) SDL_RenderSetLogicalSize(renderer, 0, 0);
-        else SDL_RenderSetLogicalSize(renderer, 960, 720);
+        else SDL_RenderSetLogicalSize(renderer, s->widescreen ? 1280 : 960, 720);
     }
     if (tex_smooth != s->smooth && texture) { SDL_DestroyTexture(texture); texture = NULL; }
 }
@@ -279,7 +280,7 @@ static const char *pad_name(int m) {
 }
 
 /* menu model: page 0 = main, page 1 = controls */
-enum { M_SCALE, M_FILTER, M_FULL, M_SMOOTH, M_ASPECT, M_VSYNC, M_VOLUME, M_MUSIC, M_REVERB, M_FASTLOAD, M_MOVIES, M_PAUSE,
+enum { M_SCALE, M_FILTER, M_WIDE, M_FULL, M_SMOOTH, M_ASPECT, M_VSYNC, M_VOLUME, M_MUSIC, M_REVERB, M_FASTLOAD, M_MOVIES, M_PAUSE,
        M_P2, M_CONTROLS, M_DEFAULTS, M_BACK, M_COUNT };
 static const int ctrl_order[14] = {14, 13, 15, 12, 10, 11, 8, 9, 3, 0, 4, 6, 7, 5};   /* X O [] /\ L1 R1 L2 R2 Start Select dpad */
 
@@ -295,7 +296,7 @@ static void menu_draw(void) {
     if (menu_page == 0) {
         ov_text(100, 30, "SETTINGS", hi);
         ov_text(330, 30, "F1/Esc/B: back to game", gray);
-        const char *labels[M_COUNT] = {"Resolution", "Texture filtering", "Display", "Image", "Aspect ratio", "VSync",
+        const char *labels[M_COUNT] = {"Resolution", "Texture filtering", "Widescreen", "Display", "Image", "Aspect ratio", "VSync",
                                        "Volume", "Music volume", "Reverb (echo)", "Fast loading", "Intro movies",
                                        "Pause in background", "Player 2 gamepad", "Controls...",
                                        "Reset to defaults", "Back to game"};
@@ -304,6 +305,7 @@ static void menu_draw(void) {
             switch (i) {
             case M_SCALE: snprintf(val, sizeof val, "%dx%s", s->scale, s->scale == 1 ? " (original)" : ""); break;
             case M_FILTER: snprintf(val, sizeof val, "%s", s->tex_filter ? "Bilinear" : "Off (original)"); break;
+            case M_WIDE: snprintf(val, sizeof val, "%s", s->widescreen ? "16:9 (wider view)" : "Off (4:3)"); break;
             case M_FULL: snprintf(val, sizeof val, "%s", s->fullscreen ? "Fullscreen" : "Window"); break;
             case M_SMOOTH: snprintf(val, sizeof val, "%s", s->smooth ? "Smooth" : "Sharp"); break;
             case M_ASPECT: snprintf(val, sizeof val, "%s", s->stretch ? "Stretch" : "4:3"); break;
@@ -316,8 +318,8 @@ static void menu_draw(void) {
             case M_PAUSE: snprintf(val, sizeof val, "%s", s->pause_unfocused ? "On" : "Off"); break;
             case M_P2: snprintf(val, sizeof val, "%s", s->player2 ? "On" : "Off"); break;
             }
-            int y = 60 + i * 21;
-            if (i == menu_sel) ov_rect(92, y - 3, 456, 20, 0xFF303070);
+            int y = 56 + i * 20;
+            if (i == menu_sel) ov_rect(92, y - 2, 456, 19, 0xFF303070);
             ov_text(104, y, labels[i], i == menu_sel ? hi : white);
             if (val[0]) { snprintf(line, sizeof line, "< %s >", val); ov_text(340, y, line, i == menu_sel ? hi : gray); }
         }
@@ -355,6 +357,7 @@ static void menu_change(int dir) {
     case M_MOVIES: s->play_movies ^= 1; break;
     case M_P2: s->player2 ^= 1; break;
     case M_FILTER: s->tex_filter ^= 1; break;
+    case M_WIDE: s->widescreen ^= 1; break;
     case M_VSYNC: s->vsync ^= 1; break;
     case M_MUSIC: s->music_volume += dir * 10; if (s->music_volume < 0) s->music_volume = 0; if (s->music_volume > 100) s->music_volume = 100; break;
     case M_FASTLOAD: s->fast_load ^= 1; break;

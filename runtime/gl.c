@@ -142,7 +142,8 @@ static GLuint prog_draw, prog_blit, vao, vbo, tex_vram, tex_hi, fbo, tex_frame, 
 static GLint u_view, u_vram, u_blit_tex;
 static int S = 1, hiW, hiH;
 int gl_active;
-int gl_tex_filter;   /* setting: bilinear filtering of 3D textures */
+int gl_tex_filter;
+int gl_widescreen;  /* setting: present at 16:9 */   /* setting: bilinear filtering of 3D textures */
 
 typedef struct { float x, y, r, g, b, u, v; int16_t tex[4]; int16_t mode[4]; } GV;
 static GV *verts; static int nverts, capverts;
@@ -358,9 +359,10 @@ void gl_present(int win_w, int win_h, int stretch, int smooth, int hires,
     p_glViewport(0, 0, win_w, win_h);
     p_glClearColor(0, 0, 0, 1); p_glClear(GL_COLOR_BUFFER_BIT);
     int vw = win_w, vh = win_h, vx = 0, vy = 0;
-    if (!stretch) {                           /* 4:3 letterbox */
-        if (win_w * 3 > win_h * 4) { vw = win_h * 4 / 3; vx = (win_w - vw) / 2; }
-        else { vh = win_w * 3 / 4; vy = (win_h - vh) / 2; }
+    if (!stretch) {                           /* letterbox to 4:3, or 16:9 in widescreen */
+        int ax = gl_widescreen ? 16 : 4, ay = gl_widescreen ? 9 : 3;
+        if (win_w * ay > win_h * ax) { vw = win_h * ax / ay; vx = (win_w - vw) / 2; }
+        else { vh = win_w * ay / ax; vy = (win_h - vh) / 2; }
     }
     p_glViewport(vx, vy, vw, vh);
     if (hires) {
