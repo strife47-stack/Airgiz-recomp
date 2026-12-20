@@ -169,7 +169,8 @@ static void apply_display_settings(void) {
     audio_volume = s->volume;
     { extern int cd_fast_load, spu_music_volume, gl_tex_filter;
       cd_fast_load = s->fast_load; spu_music_volume = s->music_volume; gl_tex_filter = s->tex_filter;
-      extern int gl_widescreen, gte_widescreen; gl_widescreen = gte_widescreen = s->widescreen; }
+      extern int gl_widescreen, gte_widescreen; gl_widescreen = gte_widescreen = s->widescreen;
+      extern int gl_frame_interp; gl_frame_interp = s->frame_interp; }
     if (use_gl) SDL_GL_SetSwapInterval(s->vsync ? 1 : 0);
     SDL_SetWindowFullscreen(window, s->fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
     if (renderer) {
@@ -280,7 +281,7 @@ static const char *pad_name(int m) {
 }
 
 /* menu model: page 0 = main, page 1 = controls */
-enum { M_SCALE, M_FILTER, M_WIDE, M_FULL, M_SMOOTH, M_ASPECT, M_VSYNC, M_VOLUME, M_MUSIC, M_REVERB, M_FASTLOAD, M_MOVIES, M_PAUSE,
+enum { M_SCALE, M_FILTER, M_WIDE, M_FPS, M_FULL, M_SMOOTH, M_ASPECT, M_VSYNC, M_VOLUME, M_MUSIC, M_REVERB, M_FASTLOAD, M_MOVIES, M_PAUSE,
        M_P2, M_CONTROLS, M_DEFAULTS, M_BACK, M_COUNT };
 static const int ctrl_order[14] = {14, 13, 15, 12, 10, 11, 8, 9, 3, 0, 4, 6, 7, 5};   /* X O [] /\ L1 R1 L2 R2 Start Select dpad */
 
@@ -296,7 +297,7 @@ static void menu_draw(void) {
     if (menu_page == 0) {
         ov_text(100, 30, "SETTINGS", hi);
         ov_text(330, 30, "F1/Esc/B: back to game", gray);
-        const char *labels[M_COUNT] = {"Resolution", "Texture filtering", "Widescreen", "Display", "Image", "Aspect ratio", "VSync",
+        const char *labels[M_COUNT] = {"Resolution", "Texture filtering", "Widescreen", "Frame rate", "Display", "Image", "Aspect ratio", "VSync",
                                        "Volume", "Music volume", "Reverb (echo)", "Fast loading", "Intro movies",
                                        "Pause in background", "Player 2 gamepad", "Controls...",
                                        "Reset to defaults", "Back to game"};
@@ -306,6 +307,7 @@ static void menu_draw(void) {
             case M_SCALE: snprintf(val, sizeof val, "%dx%s", s->scale, s->scale == 1 ? " (original)" : ""); break;
             case M_FILTER: snprintf(val, sizeof val, "%s", s->tex_filter ? "Bilinear" : "Off (original)"); break;
             case M_WIDE: snprintf(val, sizeof val, "%s", s->widescreen ? "16:9 (wider view)" : "Off (4:3)"); break;
+            case M_FPS: snprintf(val, sizeof val, "%s", s->frame_interp ? "120 (interpolated)" : "60 (original)"); break;
             case M_FULL: snprintf(val, sizeof val, "%s", s->fullscreen ? "Fullscreen" : "Window"); break;
             case M_SMOOTH: snprintf(val, sizeof val, "%s", s->smooth ? "Smooth" : "Sharp"); break;
             case M_ASPECT: snprintf(val, sizeof val, "%s", s->stretch ? "Stretch" : "4:3"); break;
@@ -318,13 +320,13 @@ static void menu_draw(void) {
             case M_PAUSE: snprintf(val, sizeof val, "%s", s->pause_unfocused ? "On" : "Off"); break;
             case M_P2: snprintf(val, sizeof val, "%s", s->player2 ? "On" : "Off"); break;
             }
-            int y = 56 + i * 20;
+            int y = 52 + i * 20;
             if (i == menu_sel) ov_rect(92, y - 2, 456, 19, 0xFF303070);
             ov_text(104, y, labels[i], i == menu_sel ? hi : white);
             if (val[0]) { snprintf(line, sizeof line, "< %s >", val); ov_text(340, y, line, i == menu_sel ? hi : gray); }
         }
-        ov_text(100, 424, "Left/Right: change   Enter/A: select", gray);
-        ov_text(100, 442, "Tab: fast-forward (hold)   F12: screenshot", gray);
+        ov_text(100, 426, "Left/Right: change   Enter/A: select", gray);
+        ov_text(100, 444, "Tab: fast-forward (hold)   F12: screenshot", gray);
     } else {
         ov_text(100, 52, "CONTROLS (player 1 keys, both gamepads)", hi);
         for (int i = 0; i < 16; i++) {
@@ -358,6 +360,7 @@ static void menu_change(int dir) {
     case M_P2: s->player2 ^= 1; break;
     case M_FILTER: s->tex_filter ^= 1; break;
     case M_WIDE: s->widescreen ^= 1; break;
+    case M_FPS: s->frame_interp ^= 1; break;
     case M_VSYNC: s->vsync ^= 1; break;
     case M_MUSIC: s->music_volume += dir * 10; if (s->music_volume < 0) s->music_volume = 0; if (s->music_volume > 100) s->music_volume = 100; break;
     case M_FASTLOAD: s->fast_load ^= 1; break;
@@ -446,6 +449,24 @@ static void render_gl(int with_menu) {
     int hi = gpu_hires_display(&dx, &dy, &dw, &dh);
     if (!hi) gpu_frame_rgb(frame_rgb, &w, &h);
     if (with_menu) menu_draw();
+    /* 120 fps: show the blended in-between frame now, the real one half a frame later */
+    { extern int psx_unthrottled; extern int gl_build_interp(float); extern void gl_present_interp(int);
+      if (hi && !with_menu && airgiz_settings.frame_interp && !psx_unthrottled && gl_build_interp(0.5f)) {
+          Uint64 t0 = SDL_GetPerformanceCounter(), f = SDL_GetPerformanceFrequency();
+          gl_present_interp(1);
+          { const char *d = getenv("AIRGIZ_SCREENSHOTS"); const char *e = getenv("AIRGIZ_SCREENSHOT_EVERY");
+            if (d && e && frames % (unsigned)atoi(e) == 0) {      /* testing: also save the in-between frame */
+                char path[512]; snprintf(path, sizeof path, "%s/frame_%05u_interp.ppm", d, frames);
+                gl_read_hires(dx, dy, dw, dh, frame_rgb); save_ppm(path, frame_rgb, dw * gpu_scale, dh * gpu_scale); } }
+          gl_present(ww, wh, airgiz_settings.stretch, airgiz_settings.smooth, hi, dx, dy, dw, dh, frame_rgb, w, h, NULL);
+          gl_present_interp(0);
+          SDL_GL_SwapWindow(window);
+          if (!airgiz_settings.vsync) {
+              Uint64 until = t0 + f * 1001 / 120000;              /* half of a 59.94 Hz frame */
+              for (;;) { Uint64 n = SDL_GetPerformanceCounter(); if (n >= until) break;
+                         if ((until - n) * 1000 / f > 2) SDL_Delay(1); }
+          }
+      } }
     gl_present(ww, wh, airgiz_settings.stretch, airgiz_settings.smooth, hi, dx, dy, dw, dh, frame_rgb, w, h, with_menu ? ov : NULL);
     /* testing aid: AIRGIZ_SCREENSHOTS also works in GPU mode */
     static const char *dir = (const char *)1; static int every = 60;
@@ -536,6 +557,7 @@ static void sdl_present(void) {
     pad_buttons[0] = key_buttons | gamepad_bits(pads[0]) | (airgiz_settings.player2 ? 0 : gamepad_bits(pads[1])) | scripted_buttons();
     pad_buttons[1] = airgiz_settings.player2 ? gamepad_bits(pads[1]) : 0;
     { extern int pad_connected[2]; pad_connected[1] = airgiz_settings.player2 && pads[1] != NULL; }
+    { extern void gpu_flush(void), gl_frame_end(void); if (use_gl) { gpu_flush(); gl_frame_end(); } }
     if (fast_forward && frames % 4) return;     /* fast-forward: show every 4th frame */
     render(0);
     if (want_shot) { want_shot = 0; save_screenshot(); }

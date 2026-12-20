@@ -173,7 +173,7 @@ void gpu_flush(void) {
 static void hires_sync(int x, int y, int w, int h) {
     if (S > 1 && gl_active) {
         Job *j = job_new(JOB_SYNC);
-        j->x0 = x; j->y0 = y; j->w = w; j->h = h;
+        j->x0 = x; j->y0 = y; j->w = w; j->h = h; j->c0 = 0;
         return;
     }
     if (S <= 1 || !hires) return;
@@ -194,7 +194,7 @@ static void hires_sync(int x, int y, int w, int h) {
 /* Apply the requested scale (allocates the hi-res copy and fills it). */
 void gpu_apply_scale(void) {
     int want = gpu_scale < 1 ? 1 : gpu_scale > 4 ? 4 : gpu_scale;
-    if (want == S && (S == 1 || hires)) return;
+    if (want == S && (S == 1 || hires || gl_active)) return;
     gpu_flush();
     pool_init();
     free(hires); hires = NULL; S = want;
@@ -494,6 +494,7 @@ static void execute(void) {
         for (int j = 0; j < h; j++) for (int i = 0; i < w; i++) gpu_vram[(y + j) & 511][(x + i) & 1023] = c;
         vram_dirty(y, h);
         hires_sync(x, y, w, h);
+        if (S > 1 && gl_active && njobs) jobs[njobs - 1].c0 = 0x80000000u | c;   /* remember: a fill, and its colour */
         return;
     }
     case 0x80: {                                /* VRAM -> VRAM copy */

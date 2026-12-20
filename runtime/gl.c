@@ -138,9 +138,10 @@ static const char *FS_BLIT =
     "void main(){ o=texture(u_tex, v_uv); }\n";
 
 /* ------------------------------------------------------------------ state */
-static GLuint prog_draw, prog_blit, vao, vbo, tex_vram, tex_hi, fbo, tex_frame, tex_overlay;
+static GLuint prog_draw, prog_blit, vao, vbo, tex_vram, tex_hi, fbo, tex_frame, tex_overlay, tex_i, fbo_i;
 static GLint u_view, u_vram, u_blit_tex;
 static int S = 1, hiW, hiH;
+static int fj_frames;
 int gl_active;
 int gl_tex_filter;
 int gl_widescreen;  /* setting: present at 16:9 */   /* setting: bilinear filtering of 3D textures */
@@ -204,7 +205,12 @@ void gl_set_scale(int scale) {
     p_glBindFramebuffer(GL_FRAMEBUFFER, fbo);
     p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex_hi, 0);
     if (p_glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) fprintf(stderr, "[gl] framebuffer incomplete\n");
+    make_tex(&tex_i, hiW, hiH, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE);
+    if (!fbo_i) p_glGenFramebuffers(1, &fbo_i);
+    p_glBindFramebuffer(GL_FRAMEBUFFER, fbo_i);
+    p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex_i, 0);
     p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    fj_frames = 0;
     Job j; memset(&j, 0, sizeof j);
     j.kind = JOB_SYNC; j.x0 = 0; j.y0 = 0; j.w = 1024; j.h = 512;
     gl_render_jobs(&j, 1);
@@ -291,8 +297,32 @@ static void emit(const Job *j, int flags) {
     }
 }
 
+/* ---- frame interpolation: the jobs of the last two game frames ---- */
+#define FJ_MAX 32768
+static Job *fj_prev, *fj_last, *fj_cur; static int fj_nprev, fj_nlast, fj_ncur;
+int gl_frame_interp;
+static int present_interp;   /* setting: show a blended frame between game frames (120 fps) */
+static void record_jobs(const Job *jobs, int n) {
+    if (!gl_frame_interp) return;
+    if (!fj_cur) { fj_prev = malloc(sizeof(Job) * FJ_MAX); fj_last = malloc(sizeof(Job) * FJ_MAX); fj_cur = malloc(sizeof(Job) * FJ_MAX); }
+    if (fj_ncur + n > FJ_MAX) { fj_ncur = FJ_MAX + 1; return; }    /* too many: skip this frame */
+    memcpy(fj_cur + fj_ncur, jobs, sizeof(Job) * (size_t)n); fj_ncur += n;
+}
+/* called once per game frame, after it is complete */
+void gl_frame_end(void) {
+    if (!gl_frame_interp || !fj_cur) { fj_frames = 0; return; }
+    Job *t = fj_prev; fj_prev = fj_last; fj_nprev = fj_nlast; fj_last = fj_cur; fj_nlast = fj_ncur; fj_cur = t; fj_ncur = 0;
+    if (fj_nlast > FJ_MAX) fj_frames = 0; else fj_frames++;
+    if (getenv("AIRGIZ_INTERPDBG")) { static int n; if (n++ % 120 == 0) fprintf(stderr, "[fi] frame jobs %d frames %d\n", fj_nlast, fj_frames); }
+}
+
+static void render_list(const Job *jobs, int n, int interp);
 void gl_render_jobs(const Job *jobs, int n) {
     if (!n || !tex_hi) return;
+    record_jobs(jobs, n);
+    render_list(jobs, n, 0);
+}
+static void render_list(const Job *jobs, int n, int interp) {
     /* native VRAM as the texture source */
     p_glActiveTexture(GL_TEXTURE0);
     p_glBindTexture(GL_TEXTURE_2D, tex_vram);
@@ -302,7 +332,7 @@ void gl_render_jobs(const Job *jobs, int n) {
           p_glTexSubImage2D(GL_TEXTURE_2D, 0, 0, vram_dirty_y0, 1024, vram_dirty_y1 - vram_dirty_y0 + 1,
                             GL_RED_INTEGER, GL_UNSIGNED_SHORT, gpu_vram[vram_dirty_y0]);
       vram_dirty_y0 = 512; vram_dirty_y1 = -1; }
-    p_glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    p_glBindFramebuffer(GL_FRAMEBUFFER, interp ? fbo_i : fbo);
     p_glViewport(0, 0, hiW, hiH);
     p_glUseProgram(prog_draw);
     p_glUniform4f(u_view, (float)hiW, (float)hiH, 0, 0);
@@ -314,7 +344,16 @@ void gl_render_jobs(const Job *jobs, int n) {
     set_blend(-1);
     for (int k = 0; k < n; k++) {
         const Job *j = &jobs[k];
-        if (j->kind == JOB_SYNC) { set_scissor(0, 0, hiW - 1, hiH - 1); set_blend(-1); emit(j, 32); continue; }
+        if (j->kind == JOB_SYNC) {
+            set_scissor(0, 0, hiW - 1, hiH - 1); set_blend(-1);
+            if (interp && (j->c0 & 0x80000000u)) {          /* replay a fill as a flat rectangle */
+                Job f = *j; f.kind = JOB_RECT; f.textured = 0;
+                int c = (int)(j->c0 & 0x7FFF), r5 = c & 31, g5 = (c >> 5) & 31, b5 = (c >> 10) & 31;
+                f.r = r5 * 8 + r5 / 4; f.g = g5 * 8 + g5 / 4; f.b = b5 * 8 + b5 / 4;
+                emit(&f, 2 | 128);   /* 128: flat colour, no shading */
+            } else emit(j, 32);
+            continue;
+        }
         set_scissor(j->da[0] * S, j->da[1] * S, (j->da[2] + 1) * S - 1, (j->da[3] + 1) * S - 1);
         int tex = j->kind != JOB_LINE && j->textured, base = (tex ? 1 : 0) | (j->raw ? 2 : 0);
         if (tex && gl_tex_filter && j->kind == JOB_TRI) base |= 64;   /* 3D only: sprites and text stay crisp */
@@ -366,7 +405,7 @@ void gl_present(int win_w, int win_h, int stretch, int smooth, int hires,
     }
     p_glViewport(vx, vy, vw, vh);
     if (hires) {
-        blit(tex_hi, (float)(dx * S) / (float)hiW, (float)(dy * S) / (float)hiH,
+        blit(present_interp ? tex_i : tex_hi, (float)(dx * S) / (float)hiW, (float)(dy * S) / (float)hiH,
              (float)((dx + dw) * S) / (float)hiW, (float)((dy + dh) * S) / (float)hiH, smooth, 0);
     } else {
         static int fw, fh;
@@ -385,9 +424,83 @@ void gl_present(int win_w, int win_h, int stretch, int smooth, int hires,
     }
 }
 
+/* ---- build the in-between frame ----
+ * Each primitive of the newest frame is matched to the same primitive of the
+ * frame before: same kind, texture page, palette and texture coordinates (the
+ * texture coordinates of a model's polygon don't change while it moves), and
+ * close on screen. Matched ones are drawn halfway between both positions;
+ * unmatched ones are drawn where they are in the newest frame. */
+typedef struct { uint32_t key; int idx; } KeyIdx;
+static uint32_t job_key(const Job *j) {
+    uint32_t h = 2166136261u;
+#define MIX(v) h = (h ^ (uint32_t)(v)) * 16777619u
+    MIX(j->kind); MIX(j->textured); MIX(j->semi); MIX(j->raw);
+    if (j->textured) { MIX(j->tx); MIX(j->ty); MIX(j->clut_x); MIX(j->clut_y); MIX(j->depth); }
+    if (j->kind == JOB_TRI) { for (int i = 0; i < 3; i++) { if (j->textured) { MIX(j->v[i].u); MIX(j->v[i].v); } } MIX(j->gouraud); }
+    else if (j->kind == JOB_RECT) { MIX(j->w); MIX(j->h); MIX(j->u0); MIX(j->v0); }
+#undef MIX
+    return h;
+}
+static int cmp_key(const void *a, const void *b) {
+    const KeyIdx *x = a, *y = b;
+    return x->key < y->key ? -1 : x->key > y->key ? 1 : x->idx - y->idx;
+}
+static void centre(const Job *j, int *cx, int *cy) {
+    if (j->kind == JOB_TRI) { *cx = (j->v[0].x + j->v[1].x + j->v[2].x) / 3; *cy = (j->v[0].y + j->v[1].y + j->v[2].y) / 3; }
+    else if (j->kind == JOB_RECT) { *cx = j->x0 * S; *cy = j->y0 * S; }
+    else { *cx = j->v[0].x; *cy = j->v[0].y; }
+}
+static int lerpi(int a, int b, float t) { return a + (int)((float)(b - a) * t + (b >= a ? 0.5f : -0.5f)); }
+
+int gl_build_interp(float t) {
+    if (!gl_frame_interp || fj_frames < 2 || !fj_nlast || !fj_nprev || !tex_i) return 0;
+    static KeyIdx *kp; static Job *out; static unsigned char *used;
+    if (!kp) { kp = malloc(sizeof(KeyIdx) * FJ_MAX); out = malloc(sizeof(Job) * FJ_MAX); used = malloc(FJ_MAX); }
+    int np = 0;
+    for (int i = 0; i < fj_nprev; i++) if (fj_prev[i].kind == JOB_TRI || fj_prev[i].kind == JOB_RECT) { kp[np].key = job_key(&fj_prev[i]); kp[np].idx = i; np++; }
+    qsort(kp, (size_t)np, sizeof(KeyIdx), cmp_key);
+    memset(used, 0, (size_t)np);
+    int limit = 48 * S, matched = 0, moved = 0;
+    for (int k = 0; k < fj_nlast; k++) {
+        Job *o = &out[k]; *o = fj_last[k];
+        if (o->kind != JOB_TRI && o->kind != JOB_RECT) continue;
+        uint32_t key = job_key(o);
+        /* binary search for the first prev entry with this key */
+        int lo = 0, hi = np;
+        while (lo < hi) { int m = (lo + hi) / 2; if (kp[m].key < key) lo = m + 1; else hi = m; }
+        int cx, cy; centre(o, &cx, &cy);
+        int best = -1, bestd = limit * limit + 1;
+        for (int m = lo; m < np && kp[m].key == key && m < lo + 64; m++) {
+            if (used[m]) continue;
+            int px, py; centre(&fj_prev[kp[m].idx], &px, &py);
+            int d = (px - cx) * (px - cx) + (py - cy) * (py - cy);
+            if (d < bestd) { bestd = d; best = m; if (!d) break; }
+        }
+        if (best < 0) continue;
+        used[best] = 1; matched++;
+        const Job *p = &fj_prev[kp[best].idx];
+        if (bestd) moved++;
+        if (o->kind == JOB_TRI) for (int i = 0; i < 3; i++) {
+            o->v[i].x = lerpi(p->v[i].x, o->v[i].x, t); o->v[i].y = lerpi(p->v[i].y, o->v[i].y, t);
+            o->v[i].r = lerpi(p->v[i].r, o->v[i].r, t); o->v[i].g = lerpi(p->v[i].g, o->v[i].g, t); o->v[i].b = lerpi(p->v[i].b, o->v[i].b, t);
+        } else { o->x0 = lerpi(p->x0, o->x0, t); o->y0 = lerpi(p->y0, o->y0, t); }
+    }
+    { static int dbg = -1; if (dbg < 0) dbg = getenv("AIRGIZ_INTERPDBG") != NULL;
+      if (dbg) { static int n; if (n++ % 60 == 0) fprintf(stderr, "[interp] %d prims, %d matched, %d moving\n", fj_nlast, matched, moved); } }
+    /* start from the newest frame, then redraw everything at the blended positions */
+    p_glBindFramebuffer(GL_FRAMEBUFFER, fbo_i);
+    p_glViewport(0, 0, hiW, hiH);
+    p_glDisable(GL_BLEND); p_glDisable(GL_SCISSOR_TEST);
+    blit(tex_hi, 0, 1, 1, 0, 0, 0);
+    flush_verts();
+    render_list(out, fj_nlast, 1);
+    return 1;
+}
+void gl_present_interp(int on) { present_interp = on; }
+
 /* Debug: read the hi-res display rect back (for screenshots). */
 void gl_read_hires(int dx, int dy, int dw, int dh, uint32_t *out) {
-    p_glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    p_glBindFramebuffer(GL_FRAMEBUFFER, present_interp ? fbo_i : fbo);
     p_glPixelStorei(GL_PACK_ALIGNMENT, 4);
     p_glReadPixels(dx * S, dy * S, dw * S, dh * S, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, out);
     p_glBindFramebuffer(GL_FRAMEBUFFER, 0);

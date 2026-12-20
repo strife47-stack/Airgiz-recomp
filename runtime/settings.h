@@ -18,6 +18,7 @@ typedef struct {
     int tex_filter;       /* bilinear filtering of 3D textures (GPU renderer) */
     int music_volume;     /* 0..100: streamed music, on top of the master volume */
     int vsync;            /* wait for the monitor refresh when presenting */
+    int frame_interp;     /* 120 fps: blended in-between frames (GPU renderer) */
     int widescreen;       /* 16:9 with a wider 3D view */
     int pause_unfocused;  /* pause while the window is in the background */
     int keys[PAD_BUTTONS];    /* SDL keycode per PS1 button (0 = none) */
