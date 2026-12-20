@@ -57,6 +57,54 @@ def is_branch(i):
     return op in (2, 3, 4, 5, 6, 7)
 
 
+LOADS = {32, 33, 34, 35, 36, 37, 38}   # lb lh lwl lw lbu lhu lwr
+
+
+def reads(i):
+    """Registers an instruction reads."""
+    f = fields(i); op = f["op"]; r = set()
+    if op == 0:
+        fn = f["fn"]
+        if fn in (0, 2, 3): r = {f["rt"]}
+        elif fn in (8, 9, 17, 19): r = {f["rs"]}
+        elif fn in (12, 13, 16, 18): r = set()
+        else: r = {f["rs"], f["rt"]}
+    elif op == 1 or op in (6, 7) or 8 <= op <= 14: r = {f["rs"]}
+    elif op in (4, 5): r = {f["rs"], f["rt"]}
+    elif op in (32, 33, 35, 36, 37, 50): r = {f["rs"]}
+    elif op in (34, 38): r = {f["rs"], f["rt"]}
+    elif op in (40, 41, 42, 43, 46, 58): r = {f["rs"], f["rt"]}
+    elif op == 16 and f["rs"] == 4: r = {f["rt"]}
+    elif op == 18 and f["rs"] in (4, 6): r = {f["rt"]}
+    r.discard(0)
+    return r
+
+
+def writes(i):
+    """Register an instruction writes (or None)."""
+    f = fields(i); op = f["op"]
+    if op == 0:
+        if f["fn"] in (8, 12, 13, 17, 19, 24, 25, 26, 27): return None
+        return f["rd"] or None
+    if op == 1: return 31 if f["rt"] in (16, 17) else None
+    if op == 3: return 31
+    if 8 <= op <= 15 or op in LOADS: return f["rt"] or None
+    if op in (16, 18) and f["rs"] in (0, 2): return f["rt"] or None
+    return None
+
+
+def load_delay_hazard(i, nxt):
+    """A load whose result the next instruction reads: on the R3000 the next
+    instruction still sees the old register value (load delay slot)."""
+    f = fields(i)
+    if f["op"] not in LOADS or f["rt"] == 0:
+        return False
+    nf = fields(nxt)
+    if nf["op"] in (34, 38) and nf["rt"] == f["rt"]:   # lwl/lwr pairs merge
+        return False
+    return f["rt"] in reads(nxt)
+
+
 # ---------------------------------------------------------------- discovery
 
 def discover(exe):
@@ -311,6 +359,30 @@ class Gen:
         entries = sorted(e for e in entries if start < e < limit)
         end, labels, tables = self.explore(start, limit, entries)
         self.tables = tables
+        # Branch delay slot holding a load: the first instruction executed
+        # afterwards (branch target or fall-through) still sees the old value.
+        # The load goes to a pending slot that lands after that instruction.
+        self.pending_branches, self.apply_after = set(), set()
+        for b in range(start, end - 8, 4):
+            bi = exe.word(b)
+            if not is_branch(bi):
+                continue
+            d = exe.word(b + 4); df = fields(d)
+            if df["op"] not in LOADS or df["rt"] == 0 or df["op"] in (34, 38):
+                continue
+            bf = fields(bi)
+            targets = [b + 8] if bf["op"] not in (2, 3) and not (bf["op"] == 0 and bf["fn"] in (8, 9)) else []
+            if bf["op"] in (1, 4, 5, 6, 7):
+                targets.append((b + 4 + (bf["simm"] << 2)) & 0xFFFFFFFF)
+            elif bf["op"] == 2:
+                targets.append((b & 0xF0000000) | bf["tgt"])
+            else:
+                continue                         # calls / register jumps: leave as is
+            if not any(start <= t < end and df["rt"] in reads(exe.word(t)) for t in targets):
+                continue
+            if all(start <= t < end and t in labels | {b + 8} and not is_branch(exe.word(t)) for t in targets):
+                self.pending_branches.add(b)
+                self.apply_after |= set(targets)
         name = self.fname(start)
         out = []
         if entries:
@@ -330,15 +402,52 @@ class Gen:
                 if (a + 4) in labels:  # delay slot itself is a target
                     out.append(f"    goto L_{a + 8:08X};" if (a + 8) in labels else "    return;")
                     out.append(f"L_{a + 4:08X}:;")
-                    out.append("    " + self.simple(a + 4, exe.word(a + 4)))
-                    if (a + 8) not in labels and a + 8 < end:
-                        out.append(f"    goto L_{a + 8:08X};")
-                        labels.add(a + 8)
+                    d, n2 = exe.word(a + 4), exe.word(a + 8) if a + 8 < end else 0
+                    if a + 12 <= end and not is_branch(n2) and (a + 8) not in self.apply_after and load_delay_hazard(d, n2):
+                        drt = fields(d)["rt"]
+                        out.append("    { uint32_t ld; " + self.simple(a + 4, d).replace(f"c->r[{drt}] = ", "ld = ", 1))
+                        out.append("    " + self.simple(a + 8, n2))
+                        if writes(n2) != drt:
+                            out.append(f"    c->r[{drt}] = ld;")
+                        out.append("    }")
+                        out.append(f"    goto L_{a + 12:08X};")
+                        labels.add(a + 12)
+                    else:
+                        out.append("    " + self.simple(a + 4, exe.word(a + 4)))
+                        if (a + 8) not in labels and a + 8 < end:
+                            out.append(f"    goto L_{a + 8:08X};")
+                            labels.add(a + 8)
+                a += 8
+                continue
+            nxt = exe.word(a + 4) if a + 4 < end else 0
+            if (a + 8 < end and (a + 4) not in labels and load_delay_hazard(i, nxt)
+                    and not (is_branch(nxt) and (a + 8) in labels)):
+                rt = fields(i)["rt"]
+                ld = self.simple(a, i).replace(f"c->r[{rt}] = ", "ld = ", 1)
+                out.append(f"    {{ uint32_t ld; {ld}")
+                w = writes(nxt)
+                if is_branch(nxt):
+                    code = self.branch(a + 4, nxt, start, end, labels)
+                    # condition/target is read first (old value), then the load lands
+                    out.append("    " + code[0])
+                    if w != rt:
+                        out.append(f"    c->r[{rt}] = ld;")
+                    out += ["    " + x for x in code[1:]]
+                    out.append("    }")
+                    a += 12
+                    continue
+                out.append("    " + self.simple(a + 4, nxt))
+                if w != rt:
+                    out.append(f"    c->r[{rt}] = ld;")
+                out.append("    }")
                 a += 8
                 continue
             s = self.simple(a, i)
             if s:
                 out.append("    " + s)
+            if a in self.apply_after:
+                w = writes(i)
+                out.append(f"    psx_apply_pending(c, {w if w else 0});")
             a += 4
         out.append(f"    psx_fallthrough(c, 0x{end:08X});")
         out.append("}")
@@ -353,6 +462,9 @@ class Gen:
         op, rs, rt = f["op"], f["rs"], f["rt"]
         R = self.r
         delay = self.simple(a + 4, self.exe.word(a + 4))
+        if a in getattr(self, "pending_branches", ()):
+            drt = fields(self.exe.word(a + 4))["rt"]
+            delay = delay.replace(f"c->r[{drt}] = ", "c->pend_v = ", 1) + f" c->pend_r = {drt};"
         tgt = (a + 4 + (f["simm"] << 2)) & 0xFFFFFFFF
 
         def go(t):

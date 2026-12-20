@@ -1,6 +1,9 @@
 /* Airgiz: native PC runtime for Ehrgeiz. Usage: airgiz <your disc .bin> */
 #include "psx_runtime.h"
 #include "gpu.h"
+#ifndef AIRGIZ_NO_SDL
+#include <SDL.h>   /* SDL_main on Windows */
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,6 +17,7 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--trace-hw")) psx_trace_hw = 1;
         else if (!strcmp(argv[i], "--trace-bios")) psx_trace_bios = 1;
+        else if (!strcmp(argv[i], "--headless")) { extern int platform_headless; platform_headless = 1; }
         else if (!strcmp(argv[i], "--stats")) { extern int psx_stats; psx_stats = 1; }
         else if (!strcmp(argv[i], "--fast")) { extern int psx_unthrottled; psx_unthrottled = 1; }
         else bin = argv[i];
@@ -31,6 +35,8 @@ int main(int argc, char **argv) {
     cpu.cop0[12] = 0;
     void bios_init_tables(void);
     bios_init_tables();
+    { extern void platform_init(void); platform_init(); }
+    { extern void gte_init(void); gte_init(); }
     hw_init();
     psx_run(&cpu, boot);
     return 0;

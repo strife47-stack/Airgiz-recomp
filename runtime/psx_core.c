@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdlib.h>
 
 uint8_t psx_ram[0x200000];
 uint8_t psx_scratch[0x400];
@@ -26,8 +27,20 @@ uint8_t mem_r8(CPU *c, uint32_t a) { int io; uint8_t *p = ptr(a, &io); return io
 uint16_t mem_r16(CPU *c, uint32_t a) { int io; uint8_t *p = ptr(a, &io); uint16_t v; if (io) return (uint16_t)hw_read(c, a, 2); memcpy(&v, p, 2); return v; }
 uint32_t mem_r32(CPU *c, uint32_t a) { int io; uint8_t *p = ptr(a, &io); uint32_t v; if (io) return hw_read(c, a, 4); memcpy(&v, p, 4); return v; }
 void mem_w8(CPU *c, uint32_t a, uint8_t v) { int io; uint8_t *p = ptr(a, &io); if (io) hw_write(c, a, v, 1); else *p = v; }
-void mem_w16(CPU *c, uint32_t a, uint16_t v) { int io; uint8_t *p = ptr(a, &io); if (io) hw_write(c, a, v, 2); else memcpy(p, &v, 2); }
-void mem_w32(CPU *c, uint32_t a, uint32_t v) { int io; uint8_t *p = ptr(a, &io); if (io) hw_write(c, a, v, 4); else memcpy(p, &v, 4); }
+static uint32_t watch_lo = 1, watch_hi = 0;
+static void watch(CPU *c, uint32_t a, uint32_t v, int size) {
+    if (watch_lo == 1) {
+        const char *w = getenv("AIRGIZ_WATCH");   /* "start-end" physical, hex */
+        watch_lo = 0; watch_hi = 0;
+        if (w) sscanf(w, "%x-%x", &watch_lo, &watch_hi);
+    }
+    uint32_t p = a & 0x1FFFFF;
+    if (p >= watch_lo && p < watch_hi) {
+        static int n; if (n++ < 40) fprintf(stderr, "[watch] write%d %08X = %08X  ra=%08X\n", size * 8, a, v, c->r[31]);
+    }
+}
+void mem_w16(CPU *c, uint32_t a, uint16_t v) { watch(c, a, v, 2); int io; uint8_t *p = ptr(a, &io); if (io) hw_write(c, a, v, 2); else memcpy(p, &v, 2); }
+void mem_w32(CPU *c, uint32_t a, uint32_t v) { watch(c, a, v, 4); int io; uint8_t *p = ptr(a, &io); if (io) hw_write(c, a, v, 4); else memcpy(p, &v, 4); }
 
 /* Unaligned loads/stores (little-endian R3000 semantics) */
 uint32_t psx_lwl(CPU *c, uint32_t a, uint32_t old) {

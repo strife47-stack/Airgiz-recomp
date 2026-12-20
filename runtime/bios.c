@@ -141,6 +141,24 @@ void psx_run(CPU *c, const char *first) {
     goto bios_exec_prep;
 }
 
+/* ---------------------------------------------------------------- controllers
+ * The BIOS reads both controller ports every vblank into the buffers the
+ * game registered with InitPad: status, id (0x41 = digital pad), buttons
+ * (active low). Port 2 reports "nothing connected". */
+static uint32_t pad_buf[2];
+static int pad_on;
+extern uint16_t pad_buttons[2];
+
+void bios_pad_vblank(void) {
+    if (!pad_on) return;
+    for (int p = 0; p < 2; p++) {
+        if (!pad_buf[p]) continue;
+        uint8_t *d = &psx_ram[pad_buf[p] & 0x1FFFFF];
+        if (p == 0) { d[0] = 0x00; d[1] = 0x41; d[2] = (uint8_t)~pad_buttons[0]; d[3] = (uint8_t)(~pad_buttons[0] >> 8); }
+        else { d[0] = 0xFF; d[1] = 0xFF; }
+    }
+}
+
 /* ---------------------------------------------------------------- heap / events / files */
 static uint32_t heap_cur, heap_end;
 static uint32_t events[64][3];   /* class, spec, status */
@@ -217,7 +235,10 @@ static void bios_b(CPU *c, uint32_t fn) {
         if (i < nevents && (events[i][2] & 0x4000)) { events[i][2] &= ~0x4000u; V0 = 1; }
         break;
     }
-    case 0x12: case 0x13: case 0x14: case 0x15: case 0x4A: case 0x4B: case 0x4C: case 0x5B: V0 = 1; break;
+    case 0x12: pad_buf[0] = A0; pad_buf[1] = A2; V0 = 1; break;     /* InitPad(buf1, siz1, buf2, siz2) */
+    case 0x13: pad_on = 1; V0 = 1; break;                            /* StartPad */
+    case 0x14: pad_on = 0; V0 = 1; break;                            /* StopPad */
+    case 0x15: case 0x4A: case 0x4B: case 0x4C: case 0x5B: V0 = 1; break;
     case 0x17: if (in_irq) longjmp(irq_return, 1); break;         /* ReturnFromException */
     case 0x18: custom_exit = 0; break;
     case 0x19: custom_exit = A0; break;                           /* SetCustomExitFromException */

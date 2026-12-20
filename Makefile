@@ -2,6 +2,13 @@
 # Step 2: `make -j8`   Output: build/airgiz
 CC ?= gcc
 CFLAGS ?= -O2 -w -Iruntime
+SDL_CONFIG ?= sdl2-config
+ifeq ($(NO_SDL),1)
+  CFLAGS += -DAIRGIZ_NO_SDL
+else
+  CFLAGS += $(shell $(SDL_CONFIG) --cflags)
+  LDFLAGS += $(shell $(SDL_CONFIG) --libs)
+endif
 MODULES = BOOT:SLUS_008.09 TOP00:TOP00.EXE EZ00:EZ00.EXE BATFLG00:BATFLG00.EXE BATPNL00:BATPNL00.EXE RPG00:RPG00.EXE
 GEN_SRC = $(wildcard gen/*/*.c)
 RT_SRC = $(wildcard runtime/*.c)

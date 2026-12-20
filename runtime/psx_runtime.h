@@ -8,7 +8,12 @@ typedef struct CPU {
     uint32_t cop0[32];
     uint32_t gte_data[32];
     uint32_t gte_ctrl[32];
+    uint32_t pend_r, pend_v;   /* load in a branch delay slot, lands one instruction late */
 } CPU;
+
+static inline void psx_apply_pending(CPU *c, uint32_t written) {
+    if (c->pend_r) { if (c->pend_r != written) c->r[c->pend_r] = c->pend_v; c->pend_r = 0; }
+}
 
 typedef void (*PsxFn)(CPU *c);
 typedef struct { uint32_t addr; PsxFn fn; } PsxFunc;

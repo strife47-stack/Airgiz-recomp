@@ -8,6 +8,15 @@ uint32_t gpu_read(void);
 uint32_t gpu_status(uint32_t frame);
 void gpu_vblank(void);
 
+/* MDEC movie decoder */
+void mdec_init(void);
+void mdec_write_data(uint32_t w);
+uint32_t mdec_read_data(void);
+uint32_t mdec_available(void);
+int mdec_busy(void);
+void mdec_write_control(uint32_t v);
+uint32_t mdec_status(void);
+
 /* CD-ROM controller */
 uint8_t cd_read(int reg);
 void cd_write(int reg, uint8_t v);

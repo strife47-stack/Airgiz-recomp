@@ -34,7 +34,7 @@ static void push(uint8_t irq, const uint8_t *r, int n, uint64_t delay_ns) {
 
 static void ack1(uint64_t d) { uint8_t s = stat; push(3, &s, 1, d); }
 
-static uint64_t sector_ns(void) { return (mode & 0x80) ? 13333333 / 2 / 10 : 13333333 / 10; } /* 150/75 sectors/s */
+static uint64_t sector_ns(void) { return (mode & 0x80) ? 13333333 / 2 : 13333333; } /* 150 / 75 sectors per second */
 
 static void command(uint8_t cmd) {
     if (psx_trace_hw) fprintf(stderr, "[cd] cmd %02X params %02X %02X %02X (%d)\n", cmd, params[0], params[1], params[2], nparams);
@@ -78,13 +78,16 @@ static void command(uint8_t cmd) {
 void cd_tick(uint64_t now) {
     /* Next sector only once the previous one's interrupt was acknowledged,
      * so a slow reader never sees sectors overwritten under it. */
-    if (reading && now >= next_sector_ns && int_flag == 0 && qn == 0) {
-        next_sector_ns = now + sector_ns();
+    if (reading && now >= next_sector_ns && int_flag == 0 && qn == 0 &&
+        (!sector_ready || now >= next_sector_ns + 4 * sector_ns())) {
+        /* fixed cadence like a real drive: delays don't accumulate */
+        next_sector_ns += sector_ns();
+        if (next_sector_ns + 8 * sector_ns() < now) next_sector_ns = now;
         disc_read_raw(read_lba++, sector); cd_sectors_read++;
         /* Mode bit 6: XA-ADPCM audio sectors go to the SPU, not to the CPU */
         int audio = (mode & 0x40) && (sector[18] & 0x04);
         if (!audio) {
-            if (psx_trace_hw) fprintf(stderr, "[cd] sector %u ready (mode %02X)\n", read_lba - 1, mode);
+            if (psx_trace_hw) fprintf(stderr, "[cd] %8.3fms sector %u ready (mode %02X)\n", now / 1e6, read_lba - 1, mode);
             sector_ready = 1; uint8_t s = stat; push(1, &s, 1, 0);
         }
     }
@@ -92,13 +95,14 @@ void cd_tick(uint64_t now) {
         CdEvent e = queue[0];
         memmove(queue, queue + 1, sizeof(CdEvent) * --qn);
         int_flag = e.irq;
+        if (psx_trace_hw) fprintf(stderr, "[cd] %8.3fms irq %d\n", now / 1e6, e.irq);
         memcpy(resp, e.resp, e.n); resp_n = e.n; resp_pos = 0;
         if (int_flag & int_enable) psx_raise_irq(2);
     }
 }
 
 static void load_data(void) {
-    if (psx_trace_hw) fprintf(stderr, "[cd] data request (ready=%d)\n", sector_ready);
+    if (psx_trace_hw) fprintf(stderr, "[cd] %8.3fms data request (ready=%d)\n", psx_now_ns() / 1e6, sector_ready);
     if (!sector_ready) return;
     if (mode & 0x20) { memcpy(data, sector + 12, 0x924); data_n = 0x924; }
     else { memcpy(data, sector + 24, 0x800); data_n = 0x800; }
@@ -123,7 +127,7 @@ void cd_write(int reg, uint8_t v) {
     case 0x02: if (nparams < 16) params[nparams++] = v; break;
     case 0x03: if (v & 0x80) load_data(); else data_n = data_pos = 0; break;
     case 0x12: int_enable = v & 0x1F; break;
-    case 0x13: int_flag &= ~(v & 0x1F); if (v & 0x40) nparams = 0; break;
+    case 0x13: if (psx_trace_hw && (v & 0x1F)) fprintf(stderr, "[cd] %8.3fms ack\n", psx_now_ns() / 1e6); int_flag &= ~(v & 0x1F); if (v & 0x40) nparams = 0; break;
     default: break; /* audio volume registers etc. */
     }
 }

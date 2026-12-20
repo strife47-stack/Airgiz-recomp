@@ -37,6 +37,7 @@ void hw_init(void) {
     start_ns = 0;
     next_vblank_ns = VBLANK_NS;
     real_start_ns = real_ns();
+    mdec_init();
 }
 
 int psx_unthrottled = 0;
@@ -62,6 +63,7 @@ void psx_poll_cycles(CPU *c, uint32_t n) {
         next_vblank_ns += VBLANK_NS;
         frame_count++;
         gpu_vblank();
+        { extern void bios_pad_vblank(void); bios_pad_vblank(); }
         psx_raise_irq(0);
         pace_frame();
         if (psx_stats && frame_count % 60 == 0) {
@@ -127,6 +129,18 @@ static void dma_run(int ch) {
                 else { uint32_t w = gpu_read(); memcpy(&psx_ram[a], &w, 4); }
             }
         }
+    } else if (ch == 0 || ch == 1) { /* MDEC in / out */
+        uint32_t n = (bcr & 0xFFFF) * ((bcr >> 16) ? (bcr >> 16) : 1);
+        if (psx_trace_hw) fprintf(stderr, "[dma] %8.3fms mdec ch%d start %u words (avail %u) madr=%08X\n", psx_now_ns() / 1e6, ch, n, mdec_available(), madr);
+        /* output waits for the decoder; once a (possibly short) frame is done,
+         * deliver what exists rather than hanging */
+        if (ch == 1 && mdec_available() < n && (mdec_busy() || mdec_available() == 0)) return;
+        for (uint32_t k = 0; k < n; k++) {
+            uint32_t a = (madr + k * 4) & 0x1FFFFC, w;
+            if (ch == 0) { memcpy(&w, &psx_ram[a], 4); mdec_write_data(w); }
+            else { w = mdec_read_data(); memcpy(&psx_ram[a], &w, 4); }
+        }
+        if (ch == 0 && (dma_chcr[1] & 0x01000000)) { dma_chcr[0] &= ~0x01000000u; dma_run(1); }
     } else if (ch == 3) { /* CD-ROM -> RAM */
         uint32_t n = (bcr & 0xFFFF) * ((bcr >> 16) ? (bcr >> 16) : 1);
         if (psx_trace_hw) fprintf(stderr, "[dma] cd -> %08X, %u bytes\n", madr, n * 4);
@@ -157,6 +171,8 @@ uint32_t hw_read(CPU *c, uint32_t addr, int size) {
         int n = (p >> 4) & 3, r = p & 0xF;
         v = r == 0 ? timer_value(n) : r == 4 ? tmr_mode[n] : tmr_target[n];
     }
+    else if (p == 0x1F801820) v = mdec_read_data();
+    else if (p == 0x1F801824) v = mdec_status();
     else if (p == 0x1F801810) v = gpu_read();
     else if (p == 0x1F801814) v = gpu_status(frame_count);
     else if (p >= 0x1F801800 && p < 0x1F801804) v = cd_read(p & 3);
@@ -186,6 +202,8 @@ void hw_write(CPU *c, uint32_t addr, uint32_t v, int size) {
         int n = (p >> 4) & 3, r = p & 0xF;
         if (r == 4) tmr_mode[n] = (uint16_t)v; else if (r == 8) tmr_target[n] = (uint16_t)v;
     }
+    else if (p == 0x1F801820) mdec_write_data(v);
+    else if (p == 0x1F801824) mdec_write_control(v);
     else if (p == 0x1F801810) gpu_gp0(v);
     else if (p == 0x1F801814) gpu_gp1(v);
     else if (p >= 0x1F801800 && p < 0x1F801804) cd_write(p & 3, (uint8_t)v);
