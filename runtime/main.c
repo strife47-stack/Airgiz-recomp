@@ -28,6 +28,7 @@ int main(int argc, char **argv) {
         else bin = argv[i];
     }
     { extern int psx_jtrace; if (getenv("AIRGIZ_JTRACE")) psx_jtrace = 1; }
+    { extern int cd_fast_load; if (getenv("AIRGIZ_FASTLOAD")) cd_fast_load = 1; }
     /* No argument: look for the disc image next to the program */
     static char found[1024];
     if (!bin) {

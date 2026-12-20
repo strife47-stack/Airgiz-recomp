@@ -36,7 +36,14 @@ static void push(uint8_t irq, const uint8_t *r, int n, uint64_t delay_ns) {
 
 static void ack1(uint64_t d) { uint8_t s = stat; push(3, &s, 1, d); }
 
-static uint64_t sector_ns(void) { return (mode & 0x80) ? 13333333 / 2 : 13333333; } /* 150 / 75 sectors per second */
+int cd_fast_load;   /* setting: data reads at ~16x speed (streamed audio/movies stay real-time) */
+static uint64_t real_sector_ns(void) { return (mode & 0x80) ? 13333333 / 2 : 13333333; }
+static int next_is_data = 1;   /* fast mode: the upcoming sector is not streamed audio */
+static int fast_now(void) { return cd_fast_load && next_is_data; }
+static uint64_t sector_ns(void) {
+    if (fast_now()) return 13333333 / 16;
+    return (mode & 0x80) ? 13333333 / 2 : 13333333;           /* 150 / 75 sectors per second */
+}
 
 uint32_t cd_last_read_start;
 static void command(uint8_t cmd) {
@@ -84,11 +91,18 @@ void cd_tick(uint64_t now) {
     /* Next sector only once the previous one's interrupt was acknowledged,
      * so a slow reader never sees sectors overwritten under it. */
     if (reading && now >= next_sector_ns && int_flag == 0 && qn == 0 &&
-        (!sector_ready || now >= next_sector_ns + 4 * sector_ns())) {
+        (!sector_ready || now >= next_sector_ns + 4 * real_sector_ns())) {
         /* fixed cadence like a real drive: delays don't accumulate */
         next_sector_ns += sector_ns();
         if (next_sector_ns + 8 * sector_ns() < now) next_sector_ns = now;
         disc_read_raw(read_lba++, sector); cd_sectors_read++;
+        if (cd_fast_load) {   /* peek ahead: streamed audio/movie sectors keep real-time pacing */
+            static uint8_t peek[2352];
+            int was = next_is_data;
+            next_is_data = !(disc_read_raw(read_lba, peek) && (((peek[18] & 0x04) && (mode & 0x40)) || (peek[18] & 0x02)));
+            if (next_is_data) next_sector_ns = now + sector_ns();          /* steady gap, never a burst */
+            else if (was) next_sector_ns = now + real_sector_ns();
+        }
         /* Mode bit 6: XA-ADPCM audio sectors go to the SPU, not to the CPU */
         int audio = (mode & 0x40) && (sector[18] & 0x04);
         if (audio && !cd_muted && (!(mode & 0x08) || (sector[16] == filt_file && sector[17] == filt_chan)))

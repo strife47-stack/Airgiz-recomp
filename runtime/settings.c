@@ -20,6 +20,7 @@ void settings_defaults(void) {
     memset(s, 0, sizeof *s);
     s->scale = 2; s->fullscreen = 0; s->smooth = 0; s->stretch = 0;
     s->volume = 100; s->reverb = 1; s->play_movies = 0; s->player2 = 1;
+    s->fast_load = 1; s->tex_filter = 0; s->music_volume = 100; s->vsync = 0; s->pause_unfocused = 1;
 #ifndef AIRGIZ_NO_SDL
     static const int keys[PAD_BUTTONS] = {
         SDLK_BACKSPACE, 0, 0, SDLK_RETURN, SDLK_UP, SDLK_RIGHT, SDLK_DOWN, SDLK_LEFT,
@@ -55,6 +56,11 @@ void settings_load(void) {
         else if (!strcmp(key, "reverb")) s->reverb = !!v;
         else if (!strcmp(key, "movies")) s->play_movies = !!v;
         else if (!strcmp(key, "player2")) s->player2 = !!v;
+        else if (!strcmp(key, "fast_load")) s->fast_load = !!v;
+        else if (!strcmp(key, "texture_filter")) s->tex_filter = !!v;
+        else if (!strcmp(key, "music_volume")) s->music_volume = v < 0 ? 0 : v > 100 ? 100 : v;
+        else if (!strcmp(key, "vsync")) s->vsync = !!v;
+        else if (!strcmp(key, "pause_unfocused")) s->pause_unfocused = !!v;
         else for (int i = 0; i < PAD_BUTTONS; i++) {
             char k[64];
             snprintf(k, sizeof k, "key_%s", pad_button_names[i]); if (!strcmp(key, k)) s->keys[i] = v;
@@ -72,6 +78,8 @@ void settings_save(void) {
     fprintf(f, "# Ehrgeiz native settings (edit in game with F1)\n");
     fprintf(f, "scale=%d\nfullscreen=%d\nsmooth=%d\nstretch=%d\nvolume=%d\nreverb=%d\nmovies=%d\nplayer2=%d\n",
             s->scale, s->fullscreen, s->smooth, s->stretch, s->volume, s->reverb, s->play_movies, s->player2);
+    fprintf(f, "fast_load=%d\ntexture_filter=%d\nmusic_volume=%d\nvsync=%d\npause_unfocused=%d\n",
+            s->fast_load, s->tex_filter, s->music_volume, s->vsync, s->pause_unfocused);
     for (int i = 0; i < PAD_BUTTONS; i++) fprintf(f, "key_%s=%d\n", pad_button_names[i], s->keys[i]);
     for (int i = 0; i < PAD_BUTTONS; i++) fprintf(f, "pad_%s=%d\n", pad_button_names[i], s->pad[i]);
     fclose(f);

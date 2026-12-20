@@ -52,6 +52,9 @@ static void pace_frame(void) {
     }
 }
 
+/* restart real-time pacing from now (after a pause) */
+void psx_resync_clock(void) { real_start_ns = real_ns() - (uint64_t)frame_count * VBLANK_NS; }
+
 void psx_raise_irq(int n) { i_stat |= 1u << n; }
 
 /* Called at safe points: advance time-based events and take pending IRQs. */

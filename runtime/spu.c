@@ -123,6 +123,7 @@ static const int xa_pos[4] = {0, 60, 115, 98}, xa_neg[4] = {0, 0, -52, -55};
 
 /* Decode one Form-2 XA audio sector (raw 2352 bytes) into the FIFO. */
 uint32_t spu_xa_count;
+int spu_music_volume = 100;   /* setting: streamed music level, percent */
 void spu_xa_sector(const uint8_t *raw) {
     spu_xa_count++;
     uint8_t coding = raw[19];
@@ -257,7 +258,7 @@ void spu_render(int16_t *out, int frames) {
         }
         /* CD audio (XA), resampled to 44.1 kHz */
         if ((cnt & 1) && xa_rd < xa_w && only != 1) {
-            int xl = xa_l[xa_rd % XA_FIFO], xr = xa_r[xa_rd % XA_FIFO];
+            int xl = xa_l[xa_rd % XA_FIFO] * spu_music_volume / 100, xr = xa_r[xa_rd % XA_FIFO] * spu_music_volume / 100;
             l += xl * cdl >> 15; r += xr * cdr >> 15;
             xa_frac += (uint32_t)((uint64_t)xa_rate * 65536 / 44100);
             xa_rd += xa_frac >> 16; xa_frac &= 0xFFFF;

@@ -92,22 +92,37 @@ static const char *FS_DRAW =
     "out vec4 o;\n"
     "uint vr(int x,int y){ return texelFetch(u_vram, ivec2(x & 1023, y & 511), 0).r; }\n"
     "vec3 c5(uint t){ return vec3(float(t & 31u), float((t>>5u)&31u), float((t>>10u)&31u)); }\n"
+    /* one texel through texture window and CLUT */
+    "uint tex(int u,int v){\n"
+    "  u&=255; v&=255;\n"
+    "  int mx=v_mode.z&255, my=v_mode.z>>8, ox=v_mode.w&255, oy=v_mode.w>>8;\n"
+    "  u=(u&~(mx*8))|((ox&mx)*8); v=(v&~(my*8))|((oy&my)*8);\n"
+    "  int d=v_mode.x;\n"
+    "  if(d==0){ uint w=vr(v_tex.x+u/4, v_tex.y+v); return vr(v_tex.z+int((w>>uint((u&3)*4))&15u), v_tex.w); }\n"
+    "  if(d==1){ uint w=vr(v_tex.x+u/2, v_tex.y+v); return vr(v_tex.z+int((w>>uint((u&1)*8))&255u), v_tex.w); }\n"
+    "  return vr(v_tex.x+u, v_tex.y+v);\n"
+    "}\n"
     "void main(){\n"
     "  int fl=v_mode.y; vec3 c=v_col;\n"
     "  if((fl&32)!=0){ uint t=vr(int(v_uv.x),int(v_uv.y)); vec3 t5=c5(t); o=vec4((t5*8.0+floor(t5/4.0))/255.0,1.0); return; }\n"
     "  if((fl&1)!=0){\n"
-    "    int u=int(floor(v_uv.x+0.0001))&255, v=int(floor(v_uv.y+0.0001))&255;\n"
-    "    int mx=v_mode.z&255, my=v_mode.z>>8, ox=v_mode.w&255, oy=v_mode.w>>8;\n"
-    "    u=(u&~(mx*8))|((ox&mx)*8); v=(v&~(my*8))|((oy&my)*8);\n"
-    "    uint t; int d=v_mode.x;\n"
-    "    if(d==0){ uint w=vr(v_tex.x+u/4, v_tex.y+v); t=vr(v_tex.z+int((w>>uint((u&3)*4))&15u), v_tex.w); }\n"
-    "    else if(d==1){ uint w=vr(v_tex.x+u/2, v_tex.y+v); t=vr(v_tex.z+int((w>>uint((u&1)*8))&255u), v_tex.w); }\n"
-    "    else t=vr(v_tex.x+u, v_tex.y+v);\n"
-    "    if(t==0u) discard;\n"
+    "    uint t=tex(int(floor(v_uv.x+0.0001)), int(floor(v_uv.y+0.0001)));\n"
+    "    vec3 t5;\n"
+    "    if((fl&64)!=0){\n"     /* bilinear texture filtering: blend the 4 nearest texels, skipping transparent ones */
+    "      vec2 f=v_uv-0.5; vec2 b=floor(f); vec2 w=f-b; int bu=int(b.x), bv=int(b.y);\n"
+    "      vec4 acc=vec4(0.0); bool anystp=false;\n"
+    "      for(int k=0;k<4;k++){ int du=k&1, dv=k>>1; uint q=tex(bu+du,bv+dv);\n"
+    "        float wt=(du==1?w.x:1.0-w.x)*(dv==1?w.y:1.0-w.y);\n"
+    "        if(q!=0u){ vec3 q5=c5(q); acc+=vec4(q5*wt, wt); } }\n"
+    "      if(acc.a<0.5) discard;\n"
+    "      t5=acc.rgb/acc.a; if(t==0u) t=0x0001u|(t&0x8000u);\n"
+    "    } else {\n"
+    "      if(t==0u) discard;\n"
+    "      t5=c5(t);\n"
+    "    }\n"
     "    bool stp=(t&0x8000u)!=0u;\n"
     "    if((fl&8)!=0 && stp) discard;\n"
     "    if((fl&16)!=0 && !stp) discard;\n"
-    "    vec3 t5=c5(t);\n"
     "    if((fl&2)!=0) c=t5*8.0+floor(t5/4.0); else c=min(floor(t5*c/16.0), vec3(255.0));\n"
     "  }\n"
     "  o=vec4(c/255.0,1.0);\n"
@@ -127,6 +142,7 @@ static GLuint prog_draw, prog_blit, vao, vbo, tex_vram, tex_hi, fbo, tex_frame, 
 static GLint u_view, u_vram, u_blit_tex;
 static int S = 1, hiW, hiH;
 int gl_active;
+int gl_tex_filter;   /* setting: bilinear filtering of 3D textures */
 
 typedef struct { float x, y, r, g, b, u, v; int16_t tex[4]; int16_t mode[4]; } GV;
 static GV *verts; static int nverts, capverts;
@@ -300,6 +316,7 @@ void gl_render_jobs(const Job *jobs, int n) {
         if (j->kind == JOB_SYNC) { set_scissor(0, 0, hiW - 1, hiH - 1); set_blend(-1); emit(j, 32); continue; }
         set_scissor(j->da[0] * S, j->da[1] * S, (j->da[2] + 1) * S - 1, (j->da[3] + 1) * S - 1);
         int tex = j->kind != JOB_LINE && j->textured, base = (tex ? 1 : 0) | (j->raw ? 2 : 0);
+        if (tex && gl_tex_filter && j->kind == JOB_TRI) base |= 64;   /* 3D only: sprites and text stay crisp */
         if (!j->semi) { set_blend(-1); emit(j, base); }
         else if (!tex) { set_blend(j->semi_mode); emit(j, base); }
         else {                                     /* textured: only STP texels blend */
