@@ -595,8 +595,19 @@ int platform_find_disc(char *out, int n) {
 }
 
 /* Folder for saves/settings: next to the program (current folder if unknown). */
+char platform_data_override[1024];   /* --data-dir=: saves and settings go here (used by launchers) */
 const char *platform_data_dir(void) {
     static char dir[1024];
+    if (platform_data_override[0] && !dir[0]) {
+        size_t n = strlen(platform_data_override);
+        int slash = platform_data_override[n - 1] == '/' || platform_data_override[n - 1] == '\\';
+        snprintf(dir, sizeof dir, "%s%s", platform_data_override, slash ? "" : "/");
+#ifdef _WIN32
+        { extern int mkdir(const char *); mkdir(platform_data_override); }
+#else
+        { char cmd[1100]; snprintf(cmd, sizeof cmd, "mkdir -p '%s'", platform_data_override); (void)!system(cmd); }
+#endif
+    }
 #ifndef AIRGIZ_NO_SDL
     if (!dir[0]) { char *b = SDL_GetBasePath(); if (b) { snprintf(dir, sizeof dir, "%s", b); SDL_free(b); } }
 #endif

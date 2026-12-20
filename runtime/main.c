@@ -25,6 +25,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--headless")) { extern int platform_headless; platform_headless = 1; }
         else if (!strcmp(argv[i], "--stats")) { extern int psx_stats; psx_stats = 1; }
         else if (!strcmp(argv[i], "--fast")) { extern int psx_unthrottled; psx_unthrottled = 1; }
+        else if (!strncmp(argv[i], "--data-dir=", 11)) { extern char platform_data_override[1024]; snprintf(platform_data_override, 1024, "%s", argv[i] + 11); }
         else bin = argv[i];
     }
     { extern int psx_jtrace; if (getenv("AIRGIZ_JTRACE")) psx_jtrace = 1; }
