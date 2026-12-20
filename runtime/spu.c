@@ -158,19 +158,81 @@ void spu_xa_sector(const uint8_t *raw) {
     }
 }
 
+/* ------------------------------------------------------------------ reverb
+ * The hardware reverb: same/different-side reflections, four comb taps and
+ * two all-pass filters, working in a ring buffer in sound RAM at 22.05 kHz. */
+static uint32_t rev_pos;                  /* current buffer address (bytes) */
+static int32_t rev_out_l, rev_out_r;
+
+static int16_t rv(uint32_t off) { return (int16_t)R(0x1DC0 + off); }   /* signed reverb register */
+static uint32_t rva(uint32_t off) { return (uint32_t)R(0x1DC0 + off) * 8; } /* address register */
+
+static uint32_t rev_addr(uint32_t rel) {
+    uint32_t base = (uint32_t)R(0x1DA2) * 8;
+    uint32_t a = rev_pos + rel;
+    uint32_t span = 0x80000 - base;
+    if (!span) return 0;
+    if (a >= 0x80000) a = base + (a - 0x80000) % span;
+    return a & 0x7FFFE;
+}
+static int32_t rr(uint32_t rel) { uint32_t a = rev_addr(rel); return (int16_t)(ram[a] | ram[a + 1] << 8); }
+static void rw(uint32_t rel, int32_t v, int en) {
+    if (!en) return;
+    v = v < -32768 ? -32768 : v > 32767 ? 32767 : v;
+    uint32_t a = rev_addr(rel); ram[a] = (uint8_t)v; ram[a + 1] = (uint8_t)(v >> 8);
+}
+
+static void reverb_step(int32_t in_l, int32_t in_r, int en) {
+    /* register map (offsets from 0x1DC0) */
+    uint32_t dAPF1 = rva(0x00), dAPF2 = rva(0x02);
+    int32_t vIIR = rv(0x04), vC1 = rv(0x06), vC2 = rv(0x08), vC3 = rv(0x0A), vC4 = rv(0x0C);
+    int32_t vWALL = rv(0x0E), vAPF1 = rv(0x10), vAPF2 = rv(0x12);
+    uint32_t mLSAME = rva(0x14), mRSAME = rva(0x16), mLC1 = rva(0x18), mRC1 = rva(0x1A);
+    uint32_t mLC2 = rva(0x1C), mRC2 = rva(0x1E), dLSAME = rva(0x20), dRSAME = rva(0x22);
+    uint32_t mLDIFF = rva(0x24), mRDIFF = rva(0x26), mLC3 = rva(0x28), mRC3 = rva(0x2A);
+    uint32_t mLC4 = rva(0x2C), mRC4 = rva(0x2E), dLDIFF = rva(0x30), dRDIFF = rva(0x32);
+    uint32_t mLAPF1 = rva(0x34), mRAPF1 = rva(0x36), mLAPF2 = rva(0x38), mRAPF2 = rva(0x3A);
+    int32_t vLIN = rv(0x3C), vRIN = rv(0x3E);
+
+    int32_t Lin = vLIN * in_l >> 15, Rin = vRIN * in_r >> 15;
+    /* reflections */
+    rw(mLSAME, ((Lin + (rr(dLSAME) * vWALL >> 15) - rr(mLSAME - 2)) * vIIR >> 15) + rr(mLSAME - 2), en);
+    rw(mRSAME, ((Rin + (rr(dRSAME) * vWALL >> 15) - rr(mRSAME - 2)) * vIIR >> 15) + rr(mRSAME - 2), en);
+    rw(mLDIFF, ((Lin + (rr(dRDIFF) * vWALL >> 15) - rr(mLDIFF - 2)) * vIIR >> 15) + rr(mLDIFF - 2), en);
+    rw(mRDIFF, ((Rin + (rr(dLDIFF) * vWALL >> 15) - rr(mRDIFF - 2)) * vIIR >> 15) + rr(mRDIFF - 2), en);
+    /* early echo */
+    int32_t L = (vC1 * rr(mLC1) + vC2 * rr(mLC2) + vC3 * rr(mLC3) + vC4 * rr(mLC4)) >> 15;
+    int32_t Rr = (vC1 * rr(mRC1) + vC2 * rr(mRC2) + vC3 * rr(mRC3) + vC4 * rr(mRC4)) >> 15;
+    /* all-pass 1 */
+    L -= vAPF1 * rr(mLAPF1 - dAPF1) >> 15; rw(mLAPF1, L, en); L = (L * vAPF1 >> 15) + rr(mLAPF1 - dAPF1);
+    Rr -= vAPF1 * rr(mRAPF1 - dAPF1) >> 15; rw(mRAPF1, Rr, en); Rr = (Rr * vAPF1 >> 15) + rr(mRAPF1 - dAPF1);
+    /* all-pass 2 */
+    L -= vAPF2 * rr(mLAPF2 - dAPF2) >> 15; rw(mLAPF2, L, en); L = (L * vAPF2 >> 15) + rr(mLAPF2 - dAPF2);
+    Rr -= vAPF2 * rr(mRAPF2 - dAPF2) >> 15; rw(mRAPF2, Rr, en); Rr = (Rr * vAPF2 >> 15) + rr(mRAPF2 - dAPF2);
+    rev_out_l = L * (int16_t)R(0x1D84) >> 15;
+    rev_out_r = Rr * (int16_t)R(0x1D86) >> 15;
+    uint32_t base = (uint32_t)R(0x1DA2) * 8;
+    rev_pos = (rev_pos + 2) & 0x7FFFE;
+    if (rev_pos < base) rev_pos = base;
+}
+
 /* ------------------------------------------------------------------ mixing */
 static int16_t clamp16(int v) { return (int16_t)(v < -32768 ? -32768 : v > 32767 ? 32767 : v); }
 static int vol(uint16_t v) { return (v & 0x8000) ? 0x3FFF : (int16_t)(v << 1) >> 1; }   /* sweep mode: treat as max */
 
+int reverb_on = 1;      /* settings: reverb effect */
 static int only = -1;   /* debug: AIRGIZ_SPUONLY=voices|xa */
 void spu_render(int16_t *out, int frames) {
+    static int rv_checked; if (!rv_checked) { rv_checked = 1; if (getenv("AIRGIZ_NOREVERB")) reverb_on = 0; }
     if (only < 0) { const char *o = getenv("AIRGIZ_SPUONLY"); only = !o ? 0 : (o[0] == 'v' ? 1 : 2); }
     uint16_t cnt = R(0x1DAA);
     int enabled = (cnt & 0x8000) != 0, unmuted = (cnt & 0x4000) != 0;
     int mvl = vol(R(0x1D80)), mvr = vol(R(0x1D82));
     int cdl = (int16_t)R(0x1DB0), cdr = (int16_t)R(0x1DB2);
+    static int half;
+    uint32_t eon = R(0x1D98) | (uint32_t)R(0x1D9A) << 16;
     for (int f = 0; f < frames; f++) {
-        int32_t l = 0, r = 0;
+        int32_t l = 0, r = 0, rin_l = 0, rin_r = 0;
         if (enabled && only != 2) {
             for (int n = 0; n < 24; n++) {
                 Voice *v = &voice[n];
@@ -188,8 +250,9 @@ void spu_render(int16_t *out, int frames) {
                 }
                 envelope(v, n);
                 s = s * v->level >> 15;
-                l += s * vol(R(0x1C00 + n * 16)) >> 14;
-                r += s * vol(R(0x1C02 + n * 16)) >> 14;
+                int vl = s * vol(R(0x1C00 + n * 16)) >> 14, vr = s * vol(R(0x1C02 + n * 16)) >> 14;
+                l += vl; r += vr;
+                if (eon & (1u << n)) { rin_l += vl; rin_r += vr; }
             }
         }
         /* CD audio (XA), resampled to 44.1 kHz */
@@ -200,6 +263,8 @@ void spu_render(int16_t *out, int frames) {
             xa_rd += xa_frac >> 16; xa_frac &= 0xFFFF;
             if (xa_rd > xa_w) xa_rd = xa_w;
         }
+        if (reverb_on && (half ^= 1)) reverb_step(rin_l, rin_r, (cnt & 0x80) != 0);
+        if (reverb_on) { l += rev_out_l; r += rev_out_r; }
         if (!unmuted) { l = 0; r = 0; }
         out[f * 2] = clamp16(l * mvl >> 14);
         out[f * 2 + 1] = clamp16(r * mvr >> 14);
@@ -224,6 +289,9 @@ void spu_write(uint32_t addr, uint32_t v, int size) {
     uint32_t a = 0x1C00 + (addr & 0x3FE);
     uint16_t w = (uint16_t)v;
     R(a) = w;
+    if (getenv("AIRGIZ_REVDBG") && (a == 0x1D84 || a == 0x1D86 || a == 0x1D98 || a == 0x1D9A || a == 0x1DA2 || a == 0x1DAA || a == 0x1DC4 || a == 0x1DFC)) {
+        static int n; if (n++ < 60) fprintf(stderr, "[spu] write %04X = %04X\n", a, w);
+    }
     switch (a) {
     case 0x1D88: key_on(w); break;
     case 0x1D8A: key_on((uint32_t)w << 16); break;

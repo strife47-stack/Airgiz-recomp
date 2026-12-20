@@ -20,7 +20,7 @@ enum { B_SELECT = 1 << 0, B_START = 1 << 3, B_UP = 1 << 4, B_RIGHT = 1 << 5, B_D
 
 uint16_t pad_buttons[2];
 int platform_headless;
-static uint32_t frame_rgb[640 * 512];
+static uint32_t frame_rgb[640 * 4 * 512 * 4];
 static uint32_t frames;
 
 /* ------------------------------------------------------------ audio
@@ -125,54 +125,78 @@ static void headless_present(void) {
 
 #ifndef AIRGIZ_NO_SDL
 /* ------------------------------------------------------------ SDL window */
+#include "settings.h"
+extern const uint8_t ui_font[95][16];
+extern int gpu_scale, reverb_on;
+
 static SDL_Window *window;
 static SDL_Renderer *renderer;
-static SDL_Texture *texture;
-static int tex_w, tex_h;
-static SDL_GameController *pad;
+static SDL_Texture *texture, *overlay;
+static int tex_w, tex_h, tex_smooth = -1;
+static SDL_GameController *pads[2];
 static uint16_t key_buttons;
+static int menu_open, menu_sel, menu_page, menu_capture = -1;
+static uint32_t ov[640 * 480];          /* menu overlay pixels */
 
-static uint16_t key_bit(SDL_Keycode k) {
-    switch (k) {
-    case SDLK_UP: return B_UP; case SDLK_DOWN: return B_DOWN; case SDLK_LEFT: return B_LEFT; case SDLK_RIGHT: return B_RIGHT;
-    case SDLK_z: return B_CROSS; case SDLK_x: return B_CIRCLE; case SDLK_a: return B_SQUARE; case SDLK_s: return B_TRIANGLE;
-    case SDLK_q: return B_L1; case SDLK_w: return B_R1; case SDLK_e: return B_L2; case SDLK_r: return B_R2;
-    case SDLK_RETURN: return B_START; case SDLK_BACKSPACE: case SDLK_RSHIFT: return B_SELECT;
-    default: return 0;
-    }
+static void apply_display_settings(void) {
+    AirgizSettings *s = &airgiz_settings;
+    gpu_scale = s->scale;
+    reverb_on = s->reverb;
+    audio_volume = s->volume;
+    SDL_SetWindowFullscreen(window, s->fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+    if (s->stretch) SDL_RenderSetLogicalSize(renderer, 0, 0);
+    else SDL_RenderSetLogicalSize(renderer, 960, 720);
+    if (tex_smooth != s->smooth && texture) { SDL_DestroyTexture(texture); texture = NULL; }
 }
 
-static uint16_t gamepad_buttons(void) {
-    if (!pad) return 0;
+static uint16_t keyboard_bit(SDL_Keycode k) {
     uint16_t b = 0;
-    static const struct { SDL_GameControllerButton s; uint16_t p; } map[] = {
-        {SDL_CONTROLLER_BUTTON_A, B_CROSS}, {SDL_CONTROLLER_BUTTON_B, B_CIRCLE},
-        {SDL_CONTROLLER_BUTTON_X, B_SQUARE}, {SDL_CONTROLLER_BUTTON_Y, B_TRIANGLE},
-        {SDL_CONTROLLER_BUTTON_LEFTSHOULDER, B_L1}, {SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, B_R1},
-        {SDL_CONTROLLER_BUTTON_START, B_START}, {SDL_CONTROLLER_BUTTON_BACK, B_SELECT},
-        {SDL_CONTROLLER_BUTTON_DPAD_UP, B_UP}, {SDL_CONTROLLER_BUTTON_DPAD_DOWN, B_DOWN},
-        {SDL_CONTROLLER_BUTTON_DPAD_LEFT, B_LEFT}, {SDL_CONTROLLER_BUTTON_DPAD_RIGHT, B_RIGHT},
-    };
-    for (size_t i = 0; i < sizeof map / sizeof *map; i++) if (SDL_GameControllerGetButton(pad, map[i].s)) b |= map[i].p;
-    if (SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 16000) b |= B_L2;
-    if (SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 16000) b |= B_R2;
-    int lx = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTX), ly = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTY);
-    if (lx < -16000) b |= B_LEFT; if (lx > 16000) b |= B_RIGHT;
-    if (ly < -16000) b |= B_UP; if (ly > 16000) b |= B_DOWN;
+    for (int i = 0; i < PAD_BUTTONS; i++) if (airgiz_settings.keys[i] && airgiz_settings.keys[i] == (int)k) b |= (uint16_t)(1u << i);
     return b;
 }
 
+static uint16_t gamepad_bits(SDL_GameController *gc) {
+    if (!gc) return 0;
+    uint16_t b = 0;
+    for (int i = 0; i < PAD_BUTTONS; i++) {
+        int m = airgiz_settings.pad[i];
+        int on = 0;
+        if (m == 100) on = SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 16000;
+        else if (m == 101) on = SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 16000;
+        else if (m >= 0) on = SDL_GameControllerGetButton(gc, (SDL_GameControllerButton)m);
+        if (on) b |= (uint16_t)(1u << i);
+    }
+    int lx = SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_LEFTX), ly = SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_LEFTY);
+    if (lx < -16000) b |= 1 << 7; if (lx > 16000) b |= 1 << 5;
+    if (ly < -16000) b |= 1 << 4; if (ly > 16000) b |= 1 << 6;
+    return b;
+}
+
+static void open_pads(void) {
+    for (int i = 0; i < SDL_NumJoysticks(); i++) {
+        if (!SDL_IsGameController(i)) continue;
+        SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(i);
+        int have = 0;
+        for (int k = 0; k < 2; k++) if (pads[k] && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pads[k])) == id) have = 1;
+        if (have) continue;
+        for (int k = 0; k < 2; k++) if (!pads[k]) { pads[k] = SDL_GameControllerOpen(i); break; }
+    }
+}
+
 void platform_init(void) {
-    if (platform_headless) return;
+    settings_load();
+    if (platform_headless) { gpu_scale = 1; return; }
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0) {
         fprintf(stderr, "[platform] SDL init failed (%s), running headless\n", SDL_GetError());
         platform_headless = 1; return;
     }
-    window = SDL_CreateWindow("Ehrgeiz - God Bless the Ring", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+    window = SDL_CreateWindow("Ehrgeiz - God Bless the Ring   (F1: settings)", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
                               960, 720, SDL_WINDOW_RESIZABLE);
     renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED);
     if (!window || !renderer) { fprintf(stderr, "[platform] no window: %s\n", SDL_GetError()); platform_headless = 1; return; }
-    SDL_RenderSetLogicalSize(renderer, 960, 720);   /* keep 4:3 with letterboxing */
+    overlay = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, 640, 480);
+    SDL_SetTextureBlendMode(overlay, SDL_BLENDMODE_BLEND);
+    open_pads();
     if (SDL_InitSubSystem(SDL_INIT_AUDIO) == 0) {
         SDL_AudioSpec want = {0}, have;
         want.freq = 44100; want.format = AUDIO_S16SYS; want.channels = 2; want.samples = 1024;
@@ -180,42 +204,241 @@ void platform_init(void) {
         if (audio_dev) SDL_PauseAudioDevice(audio_dev, 0);
         else fprintf(stderr, "[platform] no audio device: %s\n", SDL_GetError());
     }
-    for (int i = 0; i < SDL_NumJoysticks(); i++) if (SDL_IsGameController(i)) { pad = SDL_GameControllerOpen(i); break; }
+    apply_display_settings();
+}
+
+/* ------------------------------------------------------------ menu drawing */
+static void ov_rect(int x, int y, int w, int h, uint32_t c) {
+    for (int j = y; j < y + h; j++) if (j >= 0 && j < 480) for (int i = x; i < x + w; i++) if (i >= 0 && i < 640) ov[j * 640 + i] = c;
+}
+static void ov_text(int x, int y, const char *t, uint32_t c) {
+    for (; *t; t++, x += 8) {
+        int ch = (unsigned char)*t; if (ch < 32 || ch > 126) ch = '?';
+        for (int r = 0; r < 16; r++) {
+            uint8_t bits = ui_font[ch - 32][r];
+            for (int b = 0; b < 8; b++) if (bits & (0x80 >> b)) { int px = x + b, py = y + r; if (px >= 0 && px < 640 && py >= 0 && py < 480) ov[py * 640 + px] = c; }
+        }
+    }
+}
+
+static const char *key_name(int k) { if (!k) return "-"; const char *n = SDL_GetKeyName((SDL_Keycode)k); return n && *n ? n : "?"; }
+static const char *pad_name(int m) {
+    if (m == 100) return "LT"; if (m == 101) return "RT"; if (m < 0) return "-";
+    static const char *names[] = {"A", "B", "X", "Y", "Back", "Guide", "Start", "LStick", "RStick", "LB", "RB", "Up", "Down", "Left", "Right"};
+    return m < 15 ? names[m] : "?";
+}
+
+/* menu model: page 0 = main, page 1 = controls */
+enum { M_SCALE, M_FULL, M_SMOOTH, M_ASPECT, M_VOLUME, M_REVERB, M_MOVIES, M_P2, M_CONTROLS, M_DEFAULTS, M_BACK, M_COUNT };
+static const int ctrl_order[14] = {14, 13, 15, 12, 10, 11, 8, 9, 3, 0, 4, 6, 7, 5};   /* X O [] /\ L1 R1 L2 R2 Start Select dpad */
+
+static int menu_items(void) { return menu_page == 0 ? M_COUNT : 14 + 2; }
+
+static void menu_draw(void) {
+    AirgizSettings *s = &airgiz_settings;
+    for (int i = 0; i < 640 * 480; i++) ov[i] = 0xC0000000;
+    ov_rect(80, 40, 480, 400, 0xE0181830);
+    ov_rect(80, 40, 480, 2, 0xFF6060C0);
+    char line[96];
+    uint32_t white = 0xFFFFFFFF, gray = 0xFFA0A0B0, hi = 0xFFFFD040;
+    if (menu_page == 0) {
+        ov_text(100, 52, "SETTINGS", hi);
+        ov_text(330, 52, "F1/Esc/B: back to game", gray);
+        const char *labels[M_COUNT] = {"Resolution", "Display", "Image", "Aspect ratio", "Volume", "Reverb (echo)",
+                                       "Intro movies", "Player 2 gamepad", "Controls...", "Reset to defaults", "Back to game"};
+        for (int i = 0; i < M_COUNT; i++) {
+            char val[48] = "";
+            switch (i) {
+            case M_SCALE: snprintf(val, sizeof val, "%dx%s", s->scale, s->scale == 1 ? " (original)" : ""); break;
+            case M_FULL: snprintf(val, sizeof val, "%s", s->fullscreen ? "Fullscreen" : "Window"); break;
+            case M_SMOOTH: snprintf(val, sizeof val, "%s", s->smooth ? "Smooth" : "Sharp"); break;
+            case M_ASPECT: snprintf(val, sizeof val, "%s", s->stretch ? "Stretch" : "4:3"); break;
+            case M_VOLUME: snprintf(val, sizeof val, "%d%%", s->volume); break;
+            case M_REVERB: snprintf(val, sizeof val, "%s", s->reverb ? "On" : "Off"); break;
+            case M_MOVIES: snprintf(val, sizeof val, "%s", s->play_movies ? "On (experimental)" : "Skip"); break;
+            case M_P2: snprintf(val, sizeof val, "%s", s->player2 ? "On" : "Off"); break;
+            }
+            int y = 90 + i * 28;
+            if (i == menu_sel) ov_rect(92, y - 4, 456, 24, 0xFF303070);
+            ov_text(104, y, labels[i], i == menu_sel ? hi : white);
+            if (val[0]) { snprintf(line, sizeof line, "< %s >", val); ov_text(340, y, line, i == menu_sel ? hi : gray); }
+        }
+        ov_text(100, 410, "Left/Right: change   Enter/A: select", gray);
+    } else {
+        ov_text(100, 52, "CONTROLS (player 1 keys, both gamepads)", hi);
+        for (int i = 0; i < 16; i++) {
+            int y = 80 + i * 21;
+            if (i == menu_sel) ov_rect(92, y - 3, 456, 20, 0xFF303070);
+            if (i < 14) {
+                int b = ctrl_order[i];
+                snprintf(line, sizeof line, "%-10s key: %-12s pad: %s", pad_button_names[b], key_name(s->keys[b]), pad_name(s->pad[b]));
+                ov_text(104, y, line, i == menu_sel ? hi : white);
+            } else ov_text(104, y, i == 14 ? "Reset controls" : "Back", i == menu_sel ? hi : white);
+        }
+        if (menu_capture >= 0) {
+            ov_rect(140, 200, 360, 60, 0xFF101040);
+            snprintf(line, sizeof line, "Press a key or gamepad button for %s", pad_button_names[menu_capture]);
+            ov_text(150, 212, line, hi);
+            ov_text(150, 234, "(Esc: cancel)", gray);
+        } else ov_text(100, 424, "Enter/A: change a button", gray);
+    }
+}
+
+static void menu_change(int dir) {
+    AirgizSettings *s = &airgiz_settings;
+    switch (menu_sel) {
+    case M_SCALE: s->scale += dir; if (s->scale < 1) s->scale = 4; if (s->scale > 4) s->scale = 1; break;
+    case M_FULL: s->fullscreen ^= 1; break;
+    case M_SMOOTH: s->smooth ^= 1; break;
+    case M_ASPECT: s->stretch ^= 1; break;
+    case M_VOLUME: s->volume += dir * 10; if (s->volume < 0) s->volume = 0; if (s->volume > 100) s->volume = 100; break;
+    case M_REVERB: s->reverb ^= 1; break;
+    case M_MOVIES: s->play_movies ^= 1; break;
+    case M_P2: s->player2 ^= 1; break;
+    default: return;
+    }
+    apply_display_settings();
+    settings_save();
+}
+
+static void menu_activate(void) {
+    if (menu_page == 0) {
+        if (menu_sel == M_CONTROLS) { menu_page = 1; menu_sel = 0; }
+        else if (menu_sel == M_DEFAULTS) { settings_defaults(); apply_display_settings(); settings_save(); }
+        else if (menu_sel == M_BACK) menu_open = 0;
+        else menu_change(1);
+    } else {
+        if (menu_sel < 14) menu_capture = ctrl_order[menu_sel];
+        else if (menu_sel == 14) {
+            AirgizSettings keep = airgiz_settings; settings_defaults();
+            memcpy(keep.keys, airgiz_settings.keys, sizeof keep.keys); memcpy(keep.pad, airgiz_settings.pad, sizeof keep.pad);
+            airgiz_settings = keep; settings_save();
+        } else { menu_page = 0; menu_sel = M_CONTROLS; }
+    }
+}
+
+static void menu_back(void) {
+    if (menu_capture >= 0) { menu_capture = -1; return; }
+    if (menu_page == 1) { menu_page = 0; menu_sel = M_CONTROLS; return; }
+    menu_open = 0;
+}
+
+/* menu navigation event; returns 1 if consumed */
+static int menu_event(SDL_Event *e) {
+    if (menu_capture >= 0) {
+        if (e->type == SDL_KEYDOWN) {
+            if (e->key.keysym.sym == SDLK_ESCAPE) menu_capture = -1;
+            else { airgiz_settings.keys[menu_capture] = (int)e->key.keysym.sym; menu_capture = -1; settings_save(); }
+            return 1;
+        }
+        if (e->type == SDL_CONTROLLERBUTTONDOWN && e->cbutton.button != SDL_CONTROLLER_BUTTON_GUIDE) {
+            airgiz_settings.pad[menu_capture] = e->cbutton.button; menu_capture = -1; settings_save(); return 1;
+        }
+        if (e->type == SDL_CONTROLLERAXISMOTION && e->caxis.value > 24000 &&
+            (e->caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT || e->caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT)) {
+            airgiz_settings.pad[menu_capture] = e->caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT ? 100 : 101;
+            menu_capture = -1; settings_save(); return 1;
+        }
+        return 0;
+    }
+    int up = 0, down = 0, left = 0, right = 0, ok = 0, back = 0;
+    if (e->type == SDL_KEYDOWN) {
+        SDL_Keycode k = e->key.keysym.sym;
+        up = k == SDLK_UP; down = k == SDLK_DOWN; left = k == SDLK_LEFT; right = k == SDLK_RIGHT;
+        ok = k == SDLK_RETURN || k == SDLK_SPACE; back = k == SDLK_ESCAPE || k == SDLK_F1 || k == SDLK_BACKSPACE;
+    } else if (e->type == SDL_CONTROLLERBUTTONDOWN) {
+        int b = e->cbutton.button;
+        up = b == SDL_CONTROLLER_BUTTON_DPAD_UP; down = b == SDL_CONTROLLER_BUTTON_DPAD_DOWN;
+        left = b == SDL_CONTROLLER_BUTTON_DPAD_LEFT; right = b == SDL_CONTROLLER_BUTTON_DPAD_RIGHT;
+        ok = b == SDL_CONTROLLER_BUTTON_A; back = b == SDL_CONTROLLER_BUTTON_B || b == SDL_CONTROLLER_BUTTON_GUIDE;
+    } else return 0;
+    int n = menu_items();
+    if (up) menu_sel = (menu_sel + n - 1) % n;
+    if (down) menu_sel = (menu_sel + 1) % n;
+    if (left && menu_page == 0) menu_change(-1);
+    if (right && menu_page == 0) menu_change(1);
+    if (ok) menu_activate();
+    if (back) menu_back();
+    return 1;
+}
+
+/* debug: save the menu pages as images (--menushot) */
+void platform_menushot(void) {
+    for (int page = 0; page < 2; page++) {
+        menu_page = page; menu_sel = page ? 2 : 0;
+        if (page) menu_capture = -1;
+        menu_draw();
+        char path[64]; snprintf(path, sizeof path, "menu%d.ppm", page);
+        save_ppm(path, ov, 640, 480);
+    }
+}
+
+static void render(int with_menu) {
+    int w, h; gpu_frame_rgb(frame_rgb, &w, &h);
+    if (!texture || w != tex_w || h != tex_h || tex_smooth != airgiz_settings.smooth) {
+        if (texture) SDL_DestroyTexture(texture);
+        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, airgiz_settings.smooth ? "linear" : "nearest");
+        texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, w, h);
+        tex_w = w; tex_h = h; tex_smooth = airgiz_settings.smooth;
+    }
+    SDL_UpdateTexture(texture, NULL, frame_rgb, w * 4);
+    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+    SDL_RenderClear(renderer);
+    SDL_RenderCopy(renderer, texture, NULL, NULL);
+    if (with_menu) {
+        menu_draw();
+        SDL_UpdateTexture(overlay, NULL, ov, 640 * 4);
+        SDL_RenderCopy(renderer, overlay, NULL, NULL);
+    }
+    SDL_RenderPresent(renderer);
+}
+
+static int handle_common(SDL_Event *e) {
+    switch (e->type) {
+    case SDL_QUIT: exit(0);
+    case SDL_CONTROLLERDEVICEADDED: open_pads(); return 1;
+    case SDL_CONTROLLERDEVICEREMOVED:
+        for (int k = 0; k < 2; k++) if (pads[k] && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pads[k])) == e->cdevice.which) {
+            SDL_GameControllerClose(pads[k]); pads[k] = NULL; }
+        return 1;
+    case SDL_KEYDOWN:
+        if (e->key.keysym.sym == SDLK_F11 || (e->key.keysym.sym == SDLK_RETURN && (e->key.keysym.mod & KMOD_ALT))) {
+            airgiz_settings.fullscreen ^= 1; apply_display_settings(); settings_save(); return 1;
+        }
+        break;
+    }
+    return 0;
 }
 
 static void sdl_present(void) {
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
-        switch (e.type) {
-        case SDL_QUIT: exit(0);
-        case SDL_KEYDOWN:
+        if (handle_common(&e)) continue;
+        int open_menu = (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_F1) ||
+                        (e.type == SDL_CONTROLLERBUTTONDOWN && e.cbutton.button == SDL_CONTROLLER_BUTTON_GUIDE);
+        if (open_menu) { menu_open = 1; menu_page = 0; menu_sel = 0; key_buttons = 0; continue; }
+        if (e.type == SDL_KEYDOWN && !e.key.repeat) {
             if (e.key.keysym.sym == SDLK_ESCAPE) exit(0);
-            if (e.key.keysym.sym == SDLK_F11 || (e.key.keysym.sym == SDLK_RETURN && (e.key.keysym.mod & KMOD_ALT))) {
-                int fs = SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN_DESKTOP;
-                SDL_SetWindowFullscreen(window, fs ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
-                break;
-            }
-            key_buttons |= key_bit(e.key.keysym.sym); break;
-        case SDL_KEYUP: key_buttons &= (uint16_t)~key_bit(e.key.keysym.sym); break;
-        case SDL_CONTROLLERDEVICEADDED: if (!pad) pad = SDL_GameControllerOpen(e.cdevice.which); break;
-        case SDL_CONTROLLERDEVICEREMOVED: if (pad) { SDL_GameControllerClose(pad); pad = NULL; } break;
+            key_buttons |= keyboard_bit(e.key.keysym.sym);
+        } else if (e.type == SDL_KEYUP) key_buttons &= (uint16_t)~keyboard_bit(e.key.keysym.sym);
+    }
+    /* settings menu: the game is paused until it closes */
+    while (menu_open) {
+        render(1);
+        if (SDL_WaitEventTimeout(&e, 50)) {
+            if (!handle_common(&e)) menu_event(&e);
         }
+        key_buttons = 0;
     }
-    pad_buttons[0] = key_buttons | gamepad_buttons();
-
-    int w, h; gpu_frame_rgb(frame_rgb, &w, &h);
-    if (!texture || w != tex_w || h != tex_h) {
-        if (texture) SDL_DestroyTexture(texture);
-        texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, w, h);
-        tex_w = w; tex_h = h;
-    }
-    SDL_UpdateTexture(texture, NULL, frame_rgb, w * 4);
-    SDL_RenderClear(renderer);
-    SDL_RenderCopy(renderer, texture, NULL, NULL);
-    SDL_RenderPresent(renderer);
+    pad_buttons[0] = key_buttons | gamepad_bits(pads[0]) | (airgiz_settings.player2 ? 0 : gamepad_bits(pads[1]));
+    pad_buttons[1] = airgiz_settings.player2 ? gamepad_bits(pads[1]) : 0;
+    { extern int pad_connected[2]; pad_connected[1] = airgiz_settings.player2 && pads[1] != NULL; }
+    render(0);
 }
 #else
-void platform_init(void) { platform_headless = 1; }
+#include "settings.h"
+extern int gpu_scale;
+void platform_init(void) { platform_headless = 1; settings_load(); gpu_scale = 1; }
 static void sdl_present(void) {}
 #endif
 

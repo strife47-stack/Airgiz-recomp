@@ -8,6 +8,7 @@
 #include <string.h>
 
 extern uint16_t pad_buttons[2];
+int pad_connected[2] = {1, 0};   /* port 2 is connected when player 2 is on */
 
 static uint16_t ctrl, mode, baud;
 static uint8_t rx; static int rx_full;
@@ -31,8 +32,8 @@ static void transfer(uint8_t tx) {
     if (sio_dbg < 0) sio_dbg = getenv("AIRGIZ_SIODBG") != NULL;
     uint8_t reply = 0xFF;
     if (step == 0) {
-        device = (tx == 0x01 && port == 0) ? 1 : 2;
-        if (device == 1) { ack = 1; latched = (uint16_t)~pad_buttons[0]; }
+        device = (tx == 0x01 && pad_connected[port]) ? 1 : 2;
+        if (device == 1) { ack = 1; latched = (uint16_t)~pad_buttons[port]; }
     } else if (device == 1) {
         switch (step) {
         case 1: reply = 0x41; ack = 1; break;

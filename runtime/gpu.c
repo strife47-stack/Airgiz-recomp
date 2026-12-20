@@ -15,9 +15,10 @@ static uint32_t read_latch;
 static int display_disabled = 1;
 static uint32_t disp_x, disp_y, disp_mode, disp_x1 = 0x260, disp_x2 = 0x260 + 2560, disp_y1 = 16, disp_y2 = 256;
 
+static int da_x1, da_y1, da_x2 = 1023, da_y2 = 511;
 static int tp_x, tp_y, tp_semi, tp_depth, dither, draw_to_display, tex_disable;
 static int tw_mask_x, tw_mask_y, tw_off_x, tw_off_y;
-static int da_x1, da_y1, da_x2 = 1023, da_y2 = 511, off_x, off_y;
+static int off_x, off_y;
 static int mask_set, mask_check;
 
 /* VRAM transfers */
@@ -28,6 +29,52 @@ static int pl_active, pl_gouraud, pl_semi, pl_have_prev, pl_expect_color;
 static uint32_t pl_color, pl_prev_color; static int pl_px, pl_py;
 
 static int sx11(uint32_t v) { return ((int32_t)(v << 21)) >> 21; }
+
+/* Resolution scaling: everything is drawn into native VRAM (the game reads
+ * it back and samples textures from it) and, when scale > 1, a second time
+ * into a high-resolution copy that is what the player sees. */
+int gpu_scale = 1;                      /* requested by settings */
+static int S = 1;                       /* active scale of the hi-res copy */
+static uint16_t *hires;                 /* (1024*S) x (512*S) */
+static uint16_t *tgt; static int tgt_stride, ts;   /* current draw target */
+static int tx1, ty1, tx2, ty2;          /* draw area in target pixels */
+
+static void target_native(void) {
+    tgt = &gpu_vram[0][0]; tgt_stride = 1024; ts = 1;
+    tx1 = da_x1; ty1 = da_y1; tx2 = da_x2; ty2 = da_y2;
+}
+static void target_hires(void) {
+    tgt = hires; tgt_stride = 1024 * S; ts = S;
+    tx1 = da_x1 * S; ty1 = da_y1 * S; tx2 = (da_x2 + 1) * S - 1; ty2 = (da_y2 + 1) * S - 1;
+}
+
+/* copy a native VRAM rectangle into the hi-res copy (nearest neighbour) */
+static void hires_sync(int x, int y, int w, int h) {
+    if (S <= 1 || !hires) return;
+    for (int j = 0; j < h; j++) {
+        int vy = (y + j) & 511;
+        for (int i = 0; i < w; i++) {
+            int vx = (x + i) & 1023;
+            uint16_t v = gpu_vram[vy][vx];
+            for (int sy = 0; sy < S; sy++) {
+                uint16_t *row = hires + (size_t)(vy * S + sy) * 1024 * S + vx * S;
+                for (int sx = 0; sx < S; sx++) row[sx] = v;
+            }
+        }
+    }
+}
+
+/* Apply the requested scale (allocates the hi-res copy and fills it). */
+void gpu_apply_scale(void) {
+    int want = gpu_scale < 1 ? 1 : gpu_scale > 4 ? 4 : gpu_scale;
+    if (want == S && (S == 1 || hires)) return;
+    free(hires); hires = NULL; S = want;
+    if (S > 1) {
+        hires = malloc((size_t)1024 * S * 512 * S * 2);
+        if (!hires) { S = 1; return; }
+        hires_sync(0, 0, 1024, 512);
+    }
+}
 
 /* ------------------------------------------------------------------ pixels */
 static inline uint16_t blend(uint16_t back, uint16_t front, int mode) {
@@ -45,8 +92,8 @@ static inline uint16_t blend(uint16_t back, uint16_t front, int mode) {
 }
 
 static inline void plot(int x, int y, uint16_t c, int semi) {
-    if (x < da_x1 || x > da_x2 || y < da_y1 || y > da_y2) return;
-    uint16_t *p = &gpu_vram[y & 511][x & 1023];
+    if (x < tx1 || x > tx2 || y < ty1 || y > ty2) return;
+    uint16_t *p = tgt + (size_t)y * tgt_stride + x;
     if (mask_check && (*p & 0x8000)) return;
     if (semi) c = blend(*p, c, tp_semi);
     *p = c | (uint16_t)(mask_set << 15);
@@ -93,16 +140,16 @@ static void triangle(Vtx a, Vtx b, Vtx c, int textured, int gouraud, int semi, i
     int maxx = a.x > b.x ? a.x : b.x; maxx = maxx > c.x ? maxx : c.x;
     int miny = a.y < b.y ? a.y : b.y; miny = miny < c.y ? miny : c.y;
     int maxy = a.y > b.y ? a.y : b.y; maxy = maxy > c.y ? maxy : c.y;
-    if (maxx - minx >= 1024 || maxy - miny >= 512) return;   /* hardware rejects huge polys */
     long area = (long)(b.x - a.x) * (c.y - a.y) - (long)(b.y - a.y) * (c.x - a.x);
     if (area == 0) return;
     if (area < 0) { Vtx t = b; b = c; c = t; area = -area; }
-    if (minx < da_x1) minx = da_x1;
-    if (maxx > da_x2) maxx = da_x2;
-    if (miny < da_y1) miny = da_y1;
-    if (maxy > da_y2) maxy = da_y2;
-    int dith = dither && (gouraud || (textured && !raw));
-    gpu_draw_count++;
+    if ((maxx - minx) / ts >= 1024 || (maxy - miny) / ts >= 512) return;
+    if (minx < tx1) minx = tx1;
+    if (maxx > tx2) maxx = tx2;
+    if (miny < ty1) miny = ty1;
+    if (maxy > ty2) maxy = ty2;
+    int dith = dither && ts == 1 && (gouraud || (textured && !raw));
+    if (ts == 1) gpu_draw_count++;
     for (int y = miny; y <= maxy; y++) {
         for (int x = minx; x <= maxx; x++) {
             long w0 = (long)(c.x - b.x) * (y - b.y) - (long)(c.y - b.y) * (x - b.x);
@@ -157,8 +204,17 @@ static void polygon(void) {
         }
     }
     if (!gouraud) for (int i = 1; i < nv; i++) { v[i].r = v[0].r; v[i].g = v[0].g; v[i].b = v[0].b; }
-    triangle(v[0], v[1], v[2], tex, gouraud, semi, raw, clut_x, clut_y, depth, tx, ty);
-    if (quad) triangle(v[1], v[2], v[3], tex, gouraud, semi, raw, clut_x, clut_y, depth, tx, ty);
+    /* hardware rejects polygons spanning >= 1024 x 512 */
+    for (int i = 0; i < nv; i++) for (int j = 0; j < nv; j++)
+        if (abs(v[i].x - v[j].x) >= 1024 || abs(v[i].y - v[j].y) >= 512) return;
+    for (int pass = 0; pass < (S > 1 ? 2 : 1); pass++) {
+        Vtx w[4];
+        if (pass == 0) target_native(); else target_hires();
+        for (int i = 0; i < nv; i++) { w[i] = v[i]; w[i].x *= ts; w[i].y *= ts; }
+        triangle(w[0], w[1], w[2], tex, gouraud, semi, raw, clut_x, clut_y, depth, tx, ty);
+        if (quad) triangle(w[1], w[2], w[3], tex, gouraud, semi, raw, clut_x, clut_y, depth, tx, ty);
+    }
+    target_native();
 }
 
 /* ------------------------------------------------------------------ rectangles */
@@ -178,24 +234,36 @@ static void rectangle(void) {
     if (size == 0) { w = cmd[k] & 0x3FF; h = (cmd[k] >> 16) & 0x1FF; }
     else if (size == 1) w = h = 1; else if (size == 2) w = h = 8; else w = h = 16;
     gpu_draw_count++;
-    for (int y = 0; y < h; y++) {
-        int py = y0 + y;
-        if (py < da_y1 || py > da_y2) continue;
-        for (int x = 0; x < w; x++) {
-            int px = x0 + x;
-            if (px < da_x1 || px > da_x2) continue;
-            uint16_t t = 0;
-            if (tex) { t = texel(u0 + x, v0 + y, clut_x, clut_y, tp_depth, tp_x, tp_y); if (!t) continue; }
-            plot(px, py, shade(px, py, t, r, g, b, tex, raw, 0), semi && (!tex || (t & 0x8000)));
+    for (int pass = 0; pass < (S > 1 ? 2 : 1); pass++) {
+        if (pass == 0) target_native(); else target_hires();
+        for (int y = 0; y < h * ts; y++) {
+            int py = y0 * ts + y;
+            if (py < ty1 || py > ty2) continue;
+            for (int x = 0; x < w * ts; x++) {
+                int px = x0 * ts + x;
+                if (px < tx1 || px > tx2) continue;
+                uint16_t t = 0;
+                if (tex) { t = texel(u0 + x / ts, v0 + y / ts, clut_x, clut_y, tp_depth, tp_x, tp_y); if (!t) continue; }
+                plot(px, py, shade(px, py, t, r, g, b, tex, raw, 0), semi && (!tex || (t & 0x8000)));
+            }
         }
     }
+    target_native();
 }
 
 /* ------------------------------------------------------------------ lines */
+static void line1(int x0, int y0, uint32_t c0, int x1, int y1, uint32_t c1, int gouraud, int semi);
 static void line(int x0, int y0, uint32_t c0, int x1, int y1, uint32_t c1, int gouraud, int semi) {
-    int dx = abs(x1 - x0), dy = abs(y1 - y0), n = dx > dy ? dx : dy;
-    if (dx >= 1024 || dy >= 512) return;
+    if (abs(x1 - x0) >= 1024 || abs(y1 - y0) >= 512) return;
     gpu_draw_count++;
+    for (int pass = 0; pass < (S > 1 ? 2 : 1); pass++) {
+        if (pass == 0) target_native(); else target_hires();
+        line1(x0 * ts, y0 * ts, c0, x1 * ts, y1 * ts, c1, gouraud, semi);
+    }
+    target_native();
+}
+static void line1(int x0, int y0, uint32_t c0, int x1, int y1, uint32_t c1, int gouraud, int semi) {
+    int dx = abs(x1 - x0), dy = abs(y1 - y0), n = dx > dy ? dx : dy;
     for (int i = 0; i <= n; i++) {
         int x = n ? x0 + (x1 - x0) * i / n : x0, y = n ? y0 + (y1 - y0) * i / n : y0;
         int r = c0 & 0xFF, g = (c0 >> 8) & 0xFF, b = (c0 >> 16) & 0xFF;
@@ -204,7 +272,8 @@ static void line(int x0, int y0, uint32_t c0, int x1, int y1, uint32_t c1, int g
             g += (((int)((c1 >> 8) & 0xFF)) - g) * i / n;
             b += (((int)((c1 >> 16) & 0xFF)) - b) * i / n;
         }
-        plot(x, y, shade(x, y, 0, r, g, b, 0, 0, dither && gouraud), semi);
+        uint16_t px = shade(x, y, 0, r, g, b, 0, 0, dither && gouraud && ts == 1);
+        for (int by = 0; by < ts; by++) for (int bx = 0; bx < ts; bx++) plot(x + bx, y + by, px, semi);
     }
 }
 
@@ -240,6 +309,7 @@ static void execute(void) {
         int x = cmd[1] & 0x3F0, y = (cmd[1] >> 16) & 0x1FF;
         int w = ((cmd[2] & 0x3FF) + 15) & ~15, h = (cmd[2] >> 16) & 0x1FF;
         for (int j = 0; j < h; j++) for (int i = 0; i < w; i++) gpu_vram[(y + j) & 511][(x + i) & 1023] = c;
+        hires_sync(x, y, w, h);
         return;
     }
     case 0x80: {                                /* VRAM -> VRAM copy */
@@ -252,6 +322,16 @@ static void execute(void) {
                 uint16_t *p = &gpu_vram[(dy + j) & 511][(dx + i) & 1023];
                 if (mask_check && (*p & 0x8000)) continue;
                 *p = tmp[i] | (uint16_t)(mask_set << 15);
+            }
+        }
+        if (S > 1 && hires) {                 /* copy the hi-res pixels too */
+            static uint16_t *row; static size_t rowcap;
+            size_t need = (size_t)w * S;
+            if (need > rowcap) { free(row); row = malloc(need * 2); rowcap = need; }
+            for (int j = 0; j < h * S; j++) {
+                int syy = ((sy * S + j) % (512 * S)), dyy = ((dy * S + j) % (512 * S));
+                for (int i = 0; i < w * S; i++) row[i] = hires[(size_t)syy * 1024 * S + (sx * S + i) % (1024 * S)];
+                for (int i = 0; i < w * S; i++) hires[(size_t)dyy * 1024 * S + (dx * S + i) % (1024 * S)] = row[i];
             }
         }
         return;
@@ -297,7 +377,7 @@ void gpu_gp0(uint32_t w) {
     if (xfer_dir == 1) {
         put_pixel((uint16_t)w);
         if (xfer_i < xfer_w * xfer_h) put_pixel((uint16_t)(w >> 16));
-        if (xfer_i >= xfer_w * xfer_h) xfer_dir = 0;
+        if (xfer_i >= xfer_w * xfer_h) { xfer_dir = 0; hires_sync(xfer_x, xfer_y, xfer_w, xfer_h); }
         return;
     }
     if (pl_active) { polyline_word(w); return; }
@@ -378,9 +458,23 @@ void gpu_frame_rgb(uint32_t *out, int *w_out, int *h_out) {
     int lines = (int)disp_y2 - (int)disp_y1;
     if (disp_mode & 4) lines *= 2;
     if (lines > 0 && lines < h) h = lines;
+    int rgb24 = (disp_mode >> 4) & 1;
+    if (S > 1 && hires && !rgb24) {
+        *w_out = w * S; *h_out = h * S;
+        if (display_disabled) { memset(out, 0, (size_t)w * S * h * S * 4); return; }
+        for (int y = 0; y < h * S; y++) {
+            const uint16_t *src = hires + (size_t)((disp_y * S + y) % (512 * S)) * 1024 * S;
+            uint32_t *o = out + (size_t)y * w * S;
+            for (int x = 0; x < w * S; x++) {
+                uint16_t p = src[(disp_x * S + x) % (1024 * S)];
+                uint32_t r = (p & 31) << 3, g = ((p >> 5) & 31) << 3, b = ((p >> 10) & 31) << 3;
+                o[x] = (r | r >> 5) << 16 | (g | g >> 5) << 8 | (b | b >> 5);
+            }
+        }
+        return;
+    }
     *w_out = w; *h_out = h;
     if (display_disabled) { memset(out, 0, (size_t)w * h * 4); return; }
-    int rgb24 = (disp_mode >> 4) & 1;
     for (int y = 0; y < h; y++) {
         uint32_t *o = out + y * w;
         int vy = (disp_y + y) & 511;
@@ -417,6 +511,7 @@ void gpu_dump_vram(const char *path) {
 extern void platform_present(void);
 void gpu_vblank(void) {
     gpu_frames++;
+    gpu_apply_scale();
     static const char *dump = (const char *)1;
     if (dump == (const char *)1) dump = getenv("AIRGIZ_VRAMDUMP");
     if (dump && gpu_frames % 60 == 0) {

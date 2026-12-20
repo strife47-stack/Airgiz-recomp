@@ -170,7 +170,8 @@ void bios_pad_vblank(void) {
     for (int p = 0; p < 2; p++) {
         if (!pad_buf[p]) continue;
         uint8_t *d = &psx_ram[pad_buf[p] & 0x1FFFFF];
-        if (p == 0) { d[0] = 0x00; d[1] = 0x41; d[2] = (uint8_t)~pad_buttons[0]; d[3] = (uint8_t)(~pad_buttons[0] >> 8); }
+        extern int pad_connected[2];
+        if (pad_connected[p]) { d[0] = 0x00; d[1] = 0x41; d[2] = (uint8_t)~pad_buttons[p]; d[3] = (uint8_t)(~pad_buttons[p] >> 8); }
         else { d[0] = 0xFF; d[1] = 0xFF; }
     }
 }
