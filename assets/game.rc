@@ -1,0 +1,4 @@
+#define APP_DESC "Ehrgeiz native PC port (Airgiz recomp)"
+#define APP_NAME "airgiz"
+#define APP_FILE "airgiz.exe"
+#include "airgiz.rc"

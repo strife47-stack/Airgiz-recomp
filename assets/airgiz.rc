@@ -1,0 +1,28 @@
+// Windows resources: program icon and file details (shown in Explorer > Properties)
+#include <winver.h>
+1 ICON "airgiz.ico"
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION 0,1,2,0
+PRODUCTVERSION 0,1,2,0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "Airgiz recomp project"
+      VALUE "FileDescription", APP_DESC
+      VALUE "ProductName", "Airgiz recomp"
+      VALUE "ProductVersion", "0.1.2"
+      VALUE "FileVersion", "0.1.2"
+      VALUE "InternalName", APP_NAME
+      VALUE "OriginalFilename", APP_FILE
+      VALUE "LegalCopyright", "Recompiler and runtime: the Airgiz recomp project. Contains no game code."
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

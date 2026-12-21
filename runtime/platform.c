@@ -126,6 +126,7 @@ static void headless_present(void) {
 #ifndef AIRGIZ_NO_SDL
 /* ------------------------------------------------------------ SDL window */
 #include "settings.h"
+#include "app_icon.h"
 extern const uint8_t ui_font[95][16];
 extern int gpu_scale, reverb_on;
 
@@ -247,6 +248,10 @@ void platform_init(void) {
         if (!window || !renderer) { fprintf(stderr, "[platform] no window: %s\n", SDL_GetError()); platform_headless = 1; return; }
         overlay = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, 640, 480);
         SDL_SetTextureBlendMode(overlay, SDL_BLENDMODE_BLEND);
+    }
+    {   /* title bar / taskbar icon */
+        SDL_Surface *ic = SDL_CreateRGBSurfaceWithFormatFrom((void *)app_icon_rgba, 64, 64, 32, 64 * 4, SDL_PIXELFORMAT_RGBA32);
+        if (ic) { SDL_SetWindowIcon(window, ic); SDL_FreeSurface(ic); }
     }
     open_pads();
     if (SDL_InitSubSystem(SDL_INIT_AUDIO) == 0) {

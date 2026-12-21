@@ -1,0 +1,4 @@
+#define APP_DESC "Airgiz recomp setup: builds the game from your disc"
+#define APP_NAME "airgiz-setup"
+#define APP_FILE "airgiz-setup.exe"
+#include "airgiz.rc"

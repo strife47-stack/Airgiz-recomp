@@ -52,20 +52,24 @@ clean:
 # Launcher release (RecompLauncher): contains NO game code. The player's setup
 # step (airgiz-setup) recompiles their own disc into game.dll with TinyCC.
 #   make release-windows SDL_WIN=<SDL2 mingw> TCC_SRC=<tinycc tree, cross-built> TCC_WIN=<tinycc tree, Windows build>
-VERSION ?= 0.1.0
+VERSION ?= 0.1.2
 REL = build/release/Airgiz-recomp
 RT_REL_SRC = $(filter-out runtime/game_glue.c,$(RT_SRC))
 WIN_REL_OBJ = $(patsubst %.c,build/winrel/%.o,$(RT_REL_SRC))
 build/winrel/runtime/%.o: runtime/%.c runtime/*.h
 	@mkdir -p $(dir $@)
 	$(WIN_CC) -O2 -w -Iruntime -I$(SDL_WIN)/include/SDL2 -Dmain=SDL_main -DAIRGIZ_GAME_DLL -c $< -o $@
+WINDRES ?= x86_64-w64-mingw32-windres
+build/res/%.o: assets/%.rc assets/airgiz.rc assets/airgiz.ico
+	@mkdir -p build/res
+	$(WINDRES) -I assets $< -O coff -o $@
 build/hooks_table.h: tools/hooks.txt
 	@mkdir -p build
 	awk 'BEGIN{print "static const PsxHook HOOKS[] = {"} /^[^#]/ && NF>=3 {printf "    {\"%s\", 0x%s, \"%s\"},\n",$$1,$$2,$$3; n++} END{print "};\n#define NHOOKS " n}' $< > $@
-release-windows: $(WIN_REL_OBJ) build/hooks_table.h
+release-windows: $(WIN_REL_OBJ) build/hooks_table.h build/res/game.o build/res/setup.o
 	rm -rf $(REL) && mkdir -p $(REL)/sdk $(REL)/tcc/include $(REL)/tcc/lib
-	$(WIN_CC) -o $(REL)/airgiz.exe $(WIN_REL_OBJ) -L$(SDL_WIN)/lib -lmingw32 -lSDL2main -lSDL2 -lopengl32 -static-libgcc -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic
-	$(WIN_CC) -O2 -w -Ibuild -Itools -Iruntime -I$(TCC_SRC) -o $(REL)/airgiz-setup.exe tools/setup.c tools/psxrecomp.c runtime/disc.c $(TCC_WIN)/libtcc.dll -static-libgcc
+	$(WIN_CC) -o $(REL)/airgiz.exe $(WIN_REL_OBJ) build/res/game.o -L$(SDL_WIN)/lib -lmingw32 -lSDL2main -lSDL2 -lopengl32 -static-libgcc -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic
+	$(WIN_CC) -O2 -w -Ibuild -Itools -Iruntime -I$(TCC_SRC) -o $(REL)/airgiz-setup.exe tools/setup.c tools/psxrecomp.c runtime/disc.c build/res/setup.o $(TCC_WIN)/libtcc.dll -static-libgcc
 	cp $(SDL_WIN)/bin/SDL2.dll $(TCC_WIN)/libtcc.dll $(REL)/
 	cp runtime/psx_runtime.h runtime/psx_api.h runtime/game_glue.c $(REL)/sdk/
 	cp -r $(TCC_SRC)/include/* $(TCC_SRC)/win32/include/* $(REL)/tcc/include/
