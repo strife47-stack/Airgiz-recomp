@@ -59,12 +59,11 @@ Your disc should match the known good dump: `Ehrgeiz - God Bless the Ring (USA).
 
 | Part | State |
 |---|---|
-| Boot, menus, Arcade, VS, Practice, Battle Quest | ✅ playable |
-| Mini games | ❓ not tested much yet: reports welcome |
+| Boot, menus, Arcade, VS, Practice, Battle Quest, mini games | ✅ playable |
 | Graphics (GPU and CPU renderers, GTE, up to 4x, widescreen, filtering) | ✅ |
 | Sound (voices, streamed music, reverb) | ✅ |
 | Memory card saves | ✅ |
-| 120 fps interpolation | 🧪 experimental (tested in fights) |
+| 120 fps interpolation | 🧪 experimental (drops to 60 fps in very busy scenes instead of slowing down) |
 | Intro and attract movies | ✅ (can be skipped in the settings) |
 
 ## How it works
