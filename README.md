@@ -11,7 +11,10 @@
   <a href="https://github.com/strife47-stack/Airgiz-recomp/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/strife47-stack/Airgiz-recomp?style=flat-square&color=ff5a1f&label=release"></a>
   <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%20x64-1d2747?style=flat-square">
   <img alt="No game files" src="https://img.shields.io/badge/game%20files-not%20included-d1172e?style=flat-square">
-  <a href="https://recomplauncher.com"><img alt="RecompLauncher ready" src="https://img.shields.io/badge/RecompLauncher-ready-ffb020?style=flat-square"></a>
+</p>
+
+<p align="center">
+  <a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 </p>
 
 > **This repo and its releases contain no game code or data.** You need your own copy of the game.
