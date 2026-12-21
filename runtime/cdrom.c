@@ -99,7 +99,10 @@ void cd_tick(uint64_t now) {
         if (cd_fast_load) {   /* peek ahead: streamed audio/movie sectors keep real-time pacing */
             static uint8_t peek[2352];
             int was = next_is_data;
-            next_is_data = !(disc_read_raw(read_lba, peek) && (((peek[18] & 0x04) && (mode & 0x40)) || (peek[18] & 0x02)));
+            int ok = disc_read_raw(read_lba, peek);
+            int audio = (peek[18] & 0x04) && (mode & 0x40);                 /* XA audio being played */
+            int video = (peek[18] & 0x02) || (peek[24] == 0x60 && peek[25] == 0x01 && peek[27] == 0x80); /* STR movie frame (many discs mark these as plain data) */
+            next_is_data = !(ok && (audio || video));
             if (next_is_data) next_sector_ns = now + sector_ns();          /* steady gap, never a burst */
             else if (was) next_sector_ns = now + real_sector_ns();
         }
