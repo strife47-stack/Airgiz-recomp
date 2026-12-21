@@ -317,8 +317,11 @@ void gl_frame_end(void) {
 }
 
 static void render_list(const Job *jobs, int n, int interp);
+unsigned gl_stat_flushes, gl_stat_jobs, gl_stat_syncs, gl_stat_rows;   /* per-second stats */
 void gl_render_jobs(const Job *jobs, int n) {
     if (!n || !tex_hi) return;
+    gl_stat_flushes++; gl_stat_jobs += (unsigned)n;
+    for (int k = 0; k < n; k++) if (jobs[k].kind == JOB_SYNC) gl_stat_syncs++;
     record_jobs(jobs, n);
     render_list(jobs, n, 0);
 }
@@ -328,6 +331,7 @@ static void render_list(const Job *jobs, int n, int interp) {
     p_glBindTexture(GL_TEXTURE_2D, tex_vram);
     p_glPixelStorei(GL_UNPACK_ALIGNMENT, 2);
     { extern int vram_dirty_y0, vram_dirty_y1;            /* only rows changed since the last upload */
+      if (vram_dirty_y0 <= vram_dirty_y1) { extern unsigned gl_stat_rows; gl_stat_rows += (unsigned)(vram_dirty_y1 - vram_dirty_y0 + 1); }
       if (vram_dirty_y0 <= vram_dirty_y1)
           p_glTexSubImage2D(GL_TEXTURE_2D, 0, 0, vram_dirty_y0, 1024, vram_dirty_y1 - vram_dirty_y0 + 1,
                             GL_RED_INTEGER, GL_UNSIGNED_SHORT, gpu_vram[vram_dirty_y0]);

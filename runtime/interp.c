@@ -26,6 +26,7 @@ static int native_call(CPU *c, uint32_t addr) {
     return 0;
 }
 
+uint64_t interp_steps;   /* instructions run by the interpreter (stats) */
 void psx_interpret(CPU *c, uint32_t entry) {
     uint32_t exit_ra = c->r[31], exit_sp = c->r[29];
     uint32_t pc = entry, npc = entry + 4;
@@ -41,6 +42,7 @@ void psx_interpret(CPU *c, uint32_t entry) {
         if ((budget & 1023) == 1023) psx_poll_cycles(c, 2048);
 
         uint32_t i = mem_r32(c, pc);
+        interp_steps++;
         uint32_t op = i >> 26, rs = (i >> 21) & 31, rt = (i >> 16) & 31, rd = (i >> 11) & 31;
         uint32_t sa = (i >> 6) & 31, fn = i & 63, imm = i & 0xFFFF;
         int32_t simm = s16(i);

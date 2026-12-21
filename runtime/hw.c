@@ -75,9 +75,16 @@ void psx_poll_cycles(CPU *c, uint32_t n) {
             char d[96]; gpu_display_info(d, sizeof d);
             extern uint32_t spu_xa_count;
             extern uint32_t gpu_flips;
-            fprintf(stderr, "[stats] %3us  %-6s lists/s=%-3u draws/s=%-6u cd sectors=%u xa=%u  %s\n", frame_count / 60,
-                    psx_current ? psx_current->name : "?", gpu_flips, gpu_draw_count, cd_sectors_read, spu_xa_count, d);
-            gpu_draw_count = 0; gpu_flips = 0;
+            extern uint64_t interp_steps; static uint64_t last_is;
+            extern unsigned gl_stat_flushes, gl_stat_jobs, gl_stat_syncs, gl_stat_rows; extern int gl_active;
+            static uint64_t last_real; uint64_t rn = real_ns();
+            int speed = last_real ? (int)(1000000000000ull / ((rn - last_real) ? (rn - last_real) : 1) / 10) : 100; last_real = rn;
+            fprintf(stderr, "[stats] %3us  %-6s speed=%3d%%  draws/s=%-6u interp/s=%-7llu", frame_count / 60,
+                    psx_current ? psx_current->name : "?", speed, gpu_draw_count, (unsigned long long)(interp_steps - last_is));
+            if (gl_active) fprintf(stderr, "  gpu: flushes/s=%-5u jobs/s=%-6u syncs/s=%-5u upload-rows/s=%-6u", gl_stat_flushes, gl_stat_jobs, gl_stat_syncs, gl_stat_rows);
+            fprintf(stderr, "  cd=%u xa=%u  %s\n", cd_sectors_read, spu_xa_count, d);
+            gl_stat_flushes = gl_stat_jobs = gl_stat_syncs = gl_stat_rows = 0;
+            gpu_draw_count = 0; gpu_flips = 0; last_is = interp_steps;
         }
     }
     cd_tick(now);

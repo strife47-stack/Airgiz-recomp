@@ -535,6 +535,8 @@ static void sdl_present(void) {
         if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_TAB) { fast_forward = 1; continue; }
         if (e.type == SDL_KEYUP && e.key.keysym.sym == SDLK_TAB) { fast_forward = 0; continue; }
         if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_F12 && !e.key.repeat) { want_shot = 1; continue; }
+        if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_F3 && !e.key.repeat) {   /* performance readout in the console */
+            extern int psx_stats; psx_stats ^= 1; fprintf(stderr, "[stats] performance readout %s (F3)\n", psx_stats ? "on" : "off"); continue; }
         if (e.type == SDL_KEYDOWN && !e.key.repeat) {
             if (e.key.keysym.sym == SDLK_ESCAPE) exit(0);
             key_buttons |= keyboard_bit(e.key.keysym.sym);

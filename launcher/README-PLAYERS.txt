@@ -17,7 +17,8 @@ Without the launcher
 
 In game: F1 (or the gamepad's Guide/Home button) opens the settings:
 resolution, widescreen, 120 fps, texture filtering, fast loading, controls...
-Tab (hold) = fast-forward, F12 = screenshot, F11 = fullscreen.
+Tab (hold) = fast-forward, F12 = screenshot, F11 = fullscreen,
+F3 = performance readout in the console window (for bug reports).
 
 What's inside
   airgiz.exe          the game's runtime (PlayStation hardware rebuilt as PC code)

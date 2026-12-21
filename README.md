@@ -53,7 +53,7 @@ Your disc should match the known good dump: `Ehrgeiz - God Bless the Ring (USA).
 | ✕ ○ □ △ | Z X A S |
 | L1 R1 / L2 R2 | Q W / E R |
 | Start / Select | Enter / Backspace |
-| Settings · Fullscreen · Fast-forward · Screenshot | F1 · F11 · Tab (hold) · F12 |
+| Settings · Fullscreen · Fast-forward · Screenshot · Performance readout | F1 · F11 · Tab (hold) · F12 · F3 |
 
 ## Status
 
