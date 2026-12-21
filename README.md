@@ -29,7 +29,7 @@
 | 🎮 **Controls** | keyboard and any SDL gamepad, 2 players, remappable in game |
 | 🔊 **Audio** | full sound chip rebuild: 24 voices, envelopes, streamed music, reverb, separate music volume |
 | 💾 **Memory card** | saves to a regular file (`memcard1.mcd`) |
-| ⏩ **Extras** | fast-forward (hold Tab), screenshots (F12), pause in the background, VSync |
+| ⏩ **Extras** | skip the startup logos, fast-forward (hold Tab), screenshots (F12), pause in the background, VSync |
 
 Press **F1** (or the gamepad's Guide/Home button) in game for the settings menu.
 

@@ -45,12 +45,14 @@ static void wav_header(void) {
 }
 static void wav_close(void) { if (wav) { wav_header(); fclose(wav); wav = NULL; } }
 
+static int boot_skip;   /* see platform_boot_skip_end() */
 static void audio_frame(void) {
     static int16_t buf[2048 * 2];
     audio_acc += 44100.0 / 59.94;
     int n = (int)audio_acc; audio_acc -= n;
     if (n > 2048) n = 2048;
     spu_render(buf, n);
+    if (boot_skip) return;                         /* silent while skipping the logos */
     if (audio_volume != 100) for (int i = 0; i < n * 2; i++) buf[i] = (int16_t)(buf[i] * audio_volume / 100);
     static int wav_checked;
     if (!wav_checked) {
@@ -145,6 +147,15 @@ static uint16_t key_buttons;
 static int menu_open, menu_sel, menu_page, menu_capture = -1;
 static uint32_t ov[640 * 480];          /* menu overlay pixels */
 static int unfocused, fast_forward, want_shot, cmdline_fast;
+/* "Skip intro logos": the startup runs at full speed, black and silent, until
+ * the intro movie (or, with movies off, the point where it would play) */
+void platform_boot_skip_end(void) {
+    if (!boot_skip) return;
+    boot_skip = 0;
+    fprintf(stderr, "[boot] logos skipped (%u frames at full speed, %.1f s)\n", frames, SDL_GetTicks() / 1000.0);
+    extern int psx_unthrottled; extern void psx_resync_clock(void);
+    psx_unthrottled = fast_forward || cmdline_fast; psx_resync_clock();
+}
 const char *platform_data_dir(void);
 
 /* F12: save the current picture (full internal resolution) as a BMP next to the program */
@@ -217,7 +228,8 @@ static void open_pads(void) {
 
 void platform_init(void) {
     settings_load();
-    { extern int psx_unthrottled; cmdline_fast = psx_unthrottled; }
+    { extern int psx_unthrottled; cmdline_fast = psx_unthrottled;
+      if (airgiz_settings.skip_logos && !cmdline_fast) { boot_skip = 1; psx_unthrottled = 1; } }
     if (platform_headless) { gpu_scale = 1; return; }
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0) {
         fprintf(stderr, "[platform] SDL init failed (%s), running headless\n", SDL_GetError());
@@ -286,7 +298,7 @@ static const char *pad_name(int m) {
 }
 
 /* menu model: page 0 = main, page 1 = controls */
-enum { M_SCALE, M_FILTER, M_WIDE, M_FPS, M_FULL, M_SMOOTH, M_ASPECT, M_VSYNC, M_VOLUME, M_MUSIC, M_REVERB, M_FASTLOAD, M_MOVIES, M_PAUSE,
+enum { M_SCALE, M_FILTER, M_WIDE, M_FPS, M_FULL, M_SMOOTH, M_ASPECT, M_VSYNC, M_VOLUME, M_MUSIC, M_REVERB, M_FASTLOAD, M_LOGOS, M_MOVIES, M_PAUSE,
        M_P2, M_CONTROLS, M_DEFAULTS, M_BACK, M_COUNT };
 static const int ctrl_order[14] = {14, 13, 15, 12, 10, 11, 8, 9, 3, 0, 4, 6, 7, 5};   /* X O [] /\ L1 R1 L2 R2 Start Select dpad */
 
@@ -303,7 +315,7 @@ static void menu_draw(void) {
         ov_text(100, 30, "SETTINGS", hi);
         ov_text(330, 30, "F1/Esc/B: back to game", gray);
         const char *labels[M_COUNT] = {"Resolution", "Texture filtering", "Widescreen", "Frame rate", "Display", "Image", "Aspect ratio", "VSync",
-                                       "Volume", "Music volume", "Reverb (echo)", "Fast loading", "Intro movies",
+                                       "Volume", "Music volume", "Reverb (echo)", "Fast loading", "Intro logos", "Intro movies",
                                        "Pause in background", "Player 2 gamepad", "Controls...",
                                        "Reset to defaults", "Back to game"};
         for (int i = 0; i < M_COUNT; i++) {
@@ -321,11 +333,12 @@ static void menu_draw(void) {
             case M_MUSIC: snprintf(val, sizeof val, "%d%%", s->music_volume); break;
             case M_REVERB: snprintf(val, sizeof val, "%s", s->reverb ? "On" : "Off"); break;
             case M_FASTLOAD: snprintf(val, sizeof val, "%s", s->fast_load ? "On" : "Off (original)"); break;
+            case M_LOGOS: snprintf(val, sizeof val, "%s", s->skip_logos ? "Skip" : "Show"); break;
             case M_MOVIES: snprintf(val, sizeof val, "%s", s->play_movies ? "Play" : "Skip"); break;
             case M_PAUSE: snprintf(val, sizeof val, "%s", s->pause_unfocused ? "On" : "Off"); break;
             case M_P2: snprintf(val, sizeof val, "%s", s->player2 ? "On" : "Off"); break;
             }
-            int y = 52 + i * 20;
+            int y = 50 + i * 19;
             if (i == menu_sel) ov_rect(92, y - 2, 456, 19, 0xFF303070);
             ov_text(104, y, labels[i], i == menu_sel ? hi : white);
             if (val[0]) { snprintf(line, sizeof line, "< %s >", val); ov_text(340, y, line, i == menu_sel ? hi : gray); }
@@ -369,6 +382,7 @@ static void menu_change(int dir) {
     case M_VSYNC: s->vsync ^= 1; break;
     case M_MUSIC: s->music_volume += dir * 10; if (s->music_volume < 0) s->music_volume = 0; if (s->music_volume > 100) s->music_volume = 100; break;
     case M_FASTLOAD: s->fast_load ^= 1; break;
+    case M_LOGOS: s->skip_logos ^= 1; break;
     case M_PAUSE: s->pause_unfocused ^= 1; break;
     default: return;
     }
@@ -484,6 +498,12 @@ static void render_gl(int with_menu) {
     SDL_GL_SwapWindow(window);
 }
 
+/* a plain black frame (used while the startup logos are skipped) */
+static void frame_black(void) {
+    if (use_gl) { extern void gl_clear_black(int, int); int ww, wh; SDL_GL_GetDrawableSize(window, &ww, &wh); gl_clear_black(ww, wh); SDL_GL_SwapWindow(window); }
+    else if (renderer) { SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255); SDL_RenderClear(renderer); SDL_RenderPresent(renderer); }
+}
+
 static void render(int with_menu) {
     if (use_gl) { render_gl(with_menu); return; }
     int w, h; gpu_frame_rgb(frame_rgb, &w, &h);
@@ -559,12 +579,14 @@ static void sdl_present(void) {
         }
         extern void psx_resync_clock(void); psx_resync_clock();
     }
-    { extern int psx_unthrottled; static int was_ff; if (fast_forward != was_ff) { psx_unthrottled = fast_forward || cmdline_fast; was_ff = fast_forward;
+    if (boot_skip && frames > 60 * 60) platform_boot_skip_end();       /* safety: never longer than a minute */
+    { extern int psx_unthrottled; static int was_ff; if (fast_forward != was_ff) { psx_unthrottled = fast_forward || cmdline_fast || boot_skip; was_ff = fast_forward;
         extern void psx_resync_clock(void); if (!fast_forward) psx_resync_clock(); } }
     pad_buttons[0] = key_buttons | gamepad_bits(pads[0]) | (airgiz_settings.player2 ? 0 : gamepad_bits(pads[1])) | scripted_buttons();
     pad_buttons[1] = airgiz_settings.player2 ? gamepad_bits(pads[1]) : 0;
     { extern int pad_connected[2]; pad_connected[1] = airgiz_settings.player2 && pads[1] != NULL; }
     { extern void gpu_flush(void), gl_frame_end(void); if (use_gl) { gpu_flush(); gl_frame_end(); } }
+    if (boot_skip) { if (frames % 8 == 0) { frame_black(); } return; }   /* skipping the logos: keep the window alive, show black */
     if (fast_forward && frames % 4) return;     /* fast-forward: show every 4th frame */
     render(0);
     if (want_shot) { want_shot = 0; save_screenshot(); }
@@ -572,6 +594,7 @@ static void sdl_present(void) {
 #else
 #include "settings.h"
 extern int gpu_scale;
+void platform_boot_skip_end(void) {}
 void platform_init(void) { platform_headless = 1; settings_load(); gpu_scale = 1; }
 static void sdl_present(void) {}
 #endif

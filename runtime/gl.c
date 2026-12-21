@@ -502,6 +502,11 @@ int gl_build_interp(float t) {
 }
 void gl_present_interp(int on) { present_interp = on; }
 
+void gl_clear_black(int w, int h) {
+    p_glBindFramebuffer(GL_FRAMEBUFFER, 0); p_glViewport(0, 0, w, h); p_glDisable(GL_SCISSOR_TEST);
+    p_glClearColor(0, 0, 0, 1); p_glClear(GL_COLOR_BUFFER_BIT);
+}
+
 /* Debug: read the hi-res display rect back (for screenshots). */
 void gl_read_hires(int dx, int dy, int dw, int dh, uint32_t *out) {
     p_glBindFramebuffer(GL_FRAMEBUFFER, present_interp ? fbo_i : fbo);
