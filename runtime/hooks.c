@@ -22,3 +22,4 @@ int airgiz_hook_syserror(CPU *c) {
             msg, c->r[5], c->r[31], cd_last_read_start);
     return 0;
 }
+

@@ -154,6 +154,13 @@ void cd_write(int reg, uint8_t v) {
     }
 }
 
+/* debug (AIRGIZ_STRDBG): which sector and movie frame the data FIFO holds */
+void cd_dbg_fifo(uint32_t *lba, int *frame, int *sec, int *pos) {
+    *lba = read_lba - 1; *pos = data_pos;
+    const uint8_t *u = (mode & 0x20) ? data + 12 : data;
+    if (u[0] == 0x60 && u[1] == 0x01) { *sec = u[4] | u[5] << 8; *frame = (int)(u[8] | u[9] << 8 | u[10] << 16 | (uint32_t)u[11] << 24); }
+    else { *sec = -1; *frame = -1; }
+}
 void cd_dma(uint8_t *dst, uint32_t bytes) {
     for (uint32_t i = 0; i < bytes; i++) dst[i] = data_pos < data_n ? data[data_pos++] : 0;
 }

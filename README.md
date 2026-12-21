@@ -65,7 +65,7 @@ Your disc should match the known good dump: `Ehrgeiz - God Bless the Ring (USA).
 | Sound (voices, streamed music, reverb) | ✅ |
 | Memory card saves | ✅ |
 | 120 fps interpolation | 🧪 experimental (tested in fights) |
-| Intro movies | ⚠️ skipped by default; a stream timing bug stalls them (`NOTES.md`) |
+| Intro and attract movies | ✅ (can be skipped in the settings) |
 
 ## How it works
 

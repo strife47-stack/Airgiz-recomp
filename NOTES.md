@@ -1,16 +1,16 @@
 # Developer notes / handoff
 
-## Open bug: intro movies (STR) corrupt after ~3 frames
-- Movies are skipped by default (hook on TOP00 0x80021D88, setting `movies`).
-- Drive delivers every sector at a fixed 150/s cadence; the player decodes each
-  frame only after its last sector arrived (checked by timeline).
-- But the unpacker (DecDCTvlc, TOP00 0x800435B8, verified correct against
-  tools/mipsref.py) reads frame data that has already been overwritten by
-  later sectors (e.g. frame 3's slot holds sector 278156 = frame 4 data).
-- So the libcd stream ring-buffer bookkeeping (StGetNext/StFreeRing, CD data
-  callback choosing DMA destinations) goes out of step with the drive model.
-  Next step: watch writes to the ring's status/pointer variables and compare
-  the callback's chosen destination with the frame the player holds.
+## Fixed: intro movies (STR) corrupted / stalled
+- Cause: libcd's stream code (TOP00 0x80039FB0) turns the CD DMA channel's
+  completion interrupt on only for a frame's last sector, with a single BYTE
+  read-modify-write of DICR bits 16-23 (0x1F8010F6). hw.c only handled 32-bit
+  DICR access, so the bit stayed on, the DMA3 handler (0x8003A158) ran after
+  every sector and marked each sector as a complete frame (status 2), and
+  StGetNext (0x80039588) handed the player frames after their first sector.
+- Fix: byte/halfword access to all DMA registers (hw.c), with DICR flag bits
+  acknowledged only where 1 is written.
+- Debug: AIRGIZ_STRDBG=1 logs each CD DMA (sector, STR frame/sector, dest);
+  AIRGIZ_WATCH=<lo>-<hi> with AIRGIZ_WATCH_MAX=<n> logs RAM writes.
 
 ## Useful tools
 - tools/snapshot_patch.py + tools/mipsref.py: diff a recompiled function

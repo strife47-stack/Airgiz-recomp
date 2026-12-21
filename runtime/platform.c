@@ -321,7 +321,7 @@ static void menu_draw(void) {
             case M_MUSIC: snprintf(val, sizeof val, "%d%%", s->music_volume); break;
             case M_REVERB: snprintf(val, sizeof val, "%s", s->reverb ? "On" : "Off"); break;
             case M_FASTLOAD: snprintf(val, sizeof val, "%s", s->fast_load ? "On" : "Off (original)"); break;
-            case M_MOVIES: snprintf(val, sizeof val, "%s", s->play_movies ? "On (experimental)" : "Skip"); break;
+            case M_MOVIES: snprintf(val, sizeof val, "%s", s->play_movies ? "Play" : "Skip"); break;
             case M_PAUSE: snprintf(val, sizeof val, "%s", s->pause_unfocused ? "On" : "Off"); break;
             case M_P2: snprintf(val, sizeof val, "%s", s->player2 ? "On" : "Off"); break;
             }

@@ -36,7 +36,8 @@ static void watch(CPU *c, uint32_t a, uint32_t v, int size) {
     }
     uint32_t p = a & 0x1FFFFF;
     if (p >= watch_lo && p < watch_hi) {
-        static int n; if (n++ < 40) fprintf(stderr, "[watch] write%d %08X = %08X  ra=%08X\n", size * 8, a, v, c->r[31]);
+        static int n, cap = -1; if (cap < 0) cap = getenv("AIRGIZ_WATCH_MAX") ? atoi(getenv("AIRGIZ_WATCH_MAX")) : 40;
+        if (n++ < cap) { extern uint64_t psx_now_ns(void); fprintf(stderr, "[watch] %9.3fms write%d %08X = %08X  ra=%08X\n", psx_now_ns() / 1e6, size * 8, a, v, c->r[31]); }
     }
 }
 void mem_w16(CPU *c, uint32_t a, uint16_t v) { watch(c, a, v, 2); int io; uint8_t *p = ptr(a, &io); if (io) hw_write(c, a, v, 2); else memcpy(p, &v, 2); }

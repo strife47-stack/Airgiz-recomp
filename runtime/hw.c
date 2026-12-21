@@ -104,6 +104,7 @@ static uint32_t timer_value(int n) {
     return (uint32_t)(ticks & 0xFFFF);
 }
 
+extern uint32_t hw_dbg_ra;
 static void dma_run(int ch) {
     uint32_t madr = dma_madr[ch] & 0x1FFFFC, bcr = dma_bcr[ch], chcr = dma_chcr[ch];
     int mode = (chcr >> 9) & 3;
@@ -151,6 +152,9 @@ static void dma_run(int ch) {
     } else if (ch == 3) { /* CD-ROM -> RAM */
         uint32_t n = (bcr & 0xFFFF) * ((bcr >> 16) ? (bcr >> 16) : 1);
         if (psx_trace_hw) fprintf(stderr, "[dma] cd -> %08X, %u bytes\n", madr, n * 4);
+        { static int dbg = -1; if (dbg < 0) dbg = getenv("AIRGIZ_STRDBG") != NULL;
+          if (dbg) { extern void cd_dbg_fifo(uint32_t *, int *, int *, int *); uint32_t l; int f, sc, pos; cd_dbg_fifo(&l, &f, &sc, &pos);
+                     fprintf(stderr, "[str] %9.3fms dma3 lba=%u frame=%d sec=%d pos=%d -> %06X len=%u ra=%08X\n", psx_now_ns() / 1e6, l, f, sc, pos, madr, n * 4, hw_dbg_ra); } }
         cd_dma(&psx_ram[madr], n * 4);
     } else if (ch == 4) { /* SPU */
         uint32_t n = (bcr & 0xFFFF) * ((bcr >> 16) ? (bcr >> 16) : 1);
@@ -170,12 +174,14 @@ uint32_t hw_read(CPU *c, uint32_t addr, int size) {
     uint32_t p = addr & 0x1FFFFFFF, v = 0;
     if (p == 0x1F801070) v = i_stat;
     else if (p == 0x1F801074) v = i_mask;
-    else if (p >= 0x1F801080 && p < 0x1F8010F0) {
-        int ch = (p - 0x1F801080) >> 4, r = p & 0xF;
-        v = r == 0 ? dma_madr[ch] : r == 4 ? dma_bcr[ch] : dma_chcr[ch];
+    else if (p >= 0x1F801080 && p < 0x1F801100) {
+        /* DMA registers; byte/halfword reads see the matching part of the word */
+        uint32_t w = p & ~3u;
+        if (w < 0x1F8010F0) { int ch = (w - 0x1F801080) >> 4, r = w & 0xF;
+                              v = r == 0 ? dma_madr[ch] : r == 4 ? dma_bcr[ch] : dma_chcr[ch]; }
+        else v = w == 0x1F8010F0 ? dpcr : w == 0x1F8010F4 ? dicr : 0;
+        v >>= (p & 3) * 8;
     }
-    else if (p == 0x1F8010F0) v = dpcr;
-    else if (p == 0x1F8010F4) v = dicr;
     else if (p >= 0x1F801100 && p < 0x1F801130) {
         int n = (p >> 4) & 3, r = p & 0xF;
         v = r == 0 ? timer_value(n) : r == 4 ? tmr_mode[n] : tmr_target[n];
@@ -193,19 +199,31 @@ uint32_t hw_read(CPU *c, uint32_t addr, int size) {
     return v;
 }
 
+uint32_t hw_dbg_ra;
 void hw_write(CPU *c, uint32_t addr, uint32_t v, int size) {
+    hw_dbg_ra = c->r[31];
     uint32_t p = addr & 0x1FFFFFFF;
     if (p == 0x1F801070) i_stat &= v;                       /* write 0 to ack */
     else if (p == 0x1F801074) i_mask = v & 0x7FF;
-    else if (p >= 0x1F801080 && p < 0x1F8010F0) {
-        int ch = (p - 0x1F801080) >> 4, r = p & 0xF;
-        if (r == 0) dma_madr[ch] = v; else if (r == 4) dma_bcr[ch] = v;
-        else { dma_chcr[ch] = v; if (v & 0x01000000) dma_run(ch); }
-    }
-    else if (p == 0x1F8010F0) dpcr = v;
-    else if (p == 0x1F8010F4) {
-        dicr = (dicr & 0x7F000000 & ~(v & 0x7F000000)) | (v & 0x00FF803F);
-        if (!(dicr & 0x7F000000)) dicr &= ~0x80000000u;
+    else if (p >= 0x1F801080 && p < 0x1F801100) {
+        /* DMA registers. Byte/halfword writes change only their part of the word:
+         * libcd turns the CD channel's completion interrupt on and off with a single
+         * byte write to DICR (bits 16-23), once per streamed movie sector. */
+        uint32_t w = p & ~3u, sh = (p & 3) * 8;
+        uint32_t m = (size == 1 ? 0xFFu : size == 2 ? 0xFFFFu : 0xFFFFFFFFu) << sh, val = v << sh;
+        if (w < 0x1F8010F0) {
+            int ch = (w - 0x1F801080) >> 4, r = w & 0xF;
+            uint32_t *reg = r == 0 ? &dma_madr[ch] : r == 4 ? &dma_bcr[ch] : &dma_chcr[ch];
+            *reg = (*reg & ~m) | (val & m);
+            if (r == 8 && (m & 0x01000000) && (*reg & 0x01000000)) dma_run(ch);
+        } else if (w == 0x1F8010F0) dpcr = (dpcr & ~m) | (val & m);
+        else if (w == 0x1F8010F4) {
+            uint32_t ctl = 0x00FF803F & m;
+            dicr = (dicr & ~ctl) | (val & ctl);                     /* enables, master enable, force */
+            dicr &= ~(val & m & 0x7F000000);                       /* flags: write 1 to acknowledge */
+            if ((dicr & 0x00800000) && (((dicr >> 16) & (dicr >> 24) & 0x7F) || (dicr & 0x8000))) dicr |= 0x80000000u;
+            if (!(dicr & 0x7F000000) && !(dicr & 0x8000)) dicr &= ~0x80000000u;
+        }
     }
     else if (p >= 0x1F801100 && p < 0x1F801130) {
         int n = (p >> 4) & 3, r = p & 0xF;

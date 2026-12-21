@@ -19,7 +19,7 @@ void settings_defaults(void) {
     AirgizSettings *s = &airgiz_settings;
     memset(s, 0, sizeof *s);
     s->scale = 2; s->fullscreen = 0; s->smooth = 0; s->stretch = 0;
-    s->volume = 100; s->reverb = 1; s->play_movies = 0; s->player2 = 1;
+    s->volume = 100; s->reverb = 1; s->play_movies = 1; s->player2 = 1;
     s->fast_load = 1; s->tex_filter = 0; s->music_volume = 100; s->vsync = 0; s->pause_unfocused = 1; s->widescreen = 0; s->frame_interp = 0;
 #ifndef AIRGIZ_NO_SDL
     static const int keys[PAD_BUTTONS] = {
