@@ -6,26 +6,168 @@
   "inputs": [
     {
       "id": "game",
-      "label": "Your disc image (.bin or .cue) of the USA PlayStation release, serial SLUS-00809.",
+      "label": "Your disc image of the USA PlayStation release, serial SLUS-00809: the .bin, or its .cue with the .bin beside it.",
       "formats": [
-        { "type": "file" }
+        { "type": "file", "extensions": ["bin", "cue"] }
       ],
+      "check": { "ids": ["SLUS-00809"] },
       "dumps": [
         { "name": "Ehrgeiz - God Bless the Ring (USA).bin", "size": 697565568, "crc32": "25031f7d" }
       ]
     }
   ],
   "prepare": {
-    "program": "airgiz-setup.exe",
+    "program": ["airgiz-setup.exe"],
     "args": ["{input:game}", "--data-dir={data}"],
     "label": "Recompiling the game from your disc",
-    "timeout": 600
+    "done": ["{data}/game.dll", "{data}/game.stamp"]
   },
   "start": {
     "program": ["airgiz.exe"],
     "args": ["{input:game}", "--data-dir={data}"]
   },
-  "saves": ["{data}/memcard1.mcd"],
+  "config": [
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [{ "path": "{data}/airgiz.ini" }]
+    }
+  ],
+  "settings": [
+    {
+      "id": "scale", "label": "Resolution", "group": "Graphics",
+      "help": "What the game draws at. 1x is the PlayStation's own; 2x and up are drawn on your graphics card.",
+      "choices": [
+        { "label": "1x (original)", "set": { "scale": "1" } },
+        { "label": "2x", "set": { "scale": "2" } },
+        { "label": "3x", "set": { "scale": "3" } },
+        { "label": "4x", "set": { "scale": "4" } }
+      ],
+      "defaults": { "scale": "2" }
+    },
+    {
+      "id": "widescreen", "label": "Widescreen", "group": "Graphics",
+      "help": "16:9 with a wider 3D view, not a stretched picture.",
+      "choices": [
+        { "label": "Off (4:3)", "set": { "widescreen": "0" } },
+        { "label": "16:9 (wider view)", "set": { "widescreen": "1" } }
+      ],
+      "defaults": { "widescreen": "0" }
+    },
+    {
+      "id": "fps", "label": "Frame Rate", "group": "Graphics",
+      "help": "120 blends in-between frames on your graphics card; the game itself keeps its 60 fps speed. Experimental: busy scenes drop to 60.",
+      "choices": [
+        { "label": "60 (original)", "set": { "frame_interpolation": "0" } },
+        { "label": "120 (interpolated)", "set": { "frame_interpolation": "1" } }
+      ],
+      "defaults": { "frame_interpolation": "0" }
+    },
+    {
+      "id": "texfilter", "label": "Texture Filtering", "group": "Graphics",
+      "help": "Smooths 3D textures on your graphics card. Menus and text stay sharp.",
+      "choices": [
+        { "label": "Off (original)", "set": { "texture_filter": "0" } },
+        { "label": "Bilinear", "set": { "texture_filter": "1" } }
+      ],
+      "defaults": { "texture_filter": "0" }
+    },
+    {
+      "id": "fullscreen", "label": "Display", "group": "Display",
+      "choices": [
+        { "label": "Window", "set": { "fullscreen": "0" } },
+        { "label": "Fullscreen", "set": { "fullscreen": "1" } }
+      ],
+      "defaults": { "fullscreen": "0" }
+    },
+    {
+      "id": "smooth", "label": "Image", "group": "Display",
+      "help": "How the picture is scaled to your window.",
+      "choices": [
+        { "label": "Sharp", "set": { "smooth": "0" } },
+        { "label": "Smooth", "set": { "smooth": "1" } }
+      ],
+      "defaults": { "smooth": "0" }
+    },
+    {
+      "id": "stretch", "label": "Aspect Ratio", "group": "Display",
+      "help": "Stretch fills the window and distorts the picture.",
+      "choices": [
+        { "label": "4:3", "set": { "stretch": "0" } },
+        { "label": "Stretch", "set": { "stretch": "1" } }
+      ],
+      "defaults": { "stretch": "0" }
+    },
+    {
+      "id": "vsync", "label": "VSync", "group": "Display",
+      "choices": [
+        { "label": "Off", "set": { "vsync": "0" } },
+        { "label": "On", "set": { "vsync": "1" } }
+      ],
+      "defaults": { "vsync": "0" }
+    },
+    {
+      "id": "volume", "label": "Volume", "group": "Sound",
+      "slider": { "key": "volume", "min": 0, "max": 100, "step": 10, "format": "%.0f" },
+      "defaults": { "volume": "100" }
+    },
+    {
+      "id": "music", "label": "Music Volume", "group": "Sound",
+      "slider": { "key": "music_volume", "min": 0, "max": 100, "step": 10, "format": "%.0f" },
+      "defaults": { "music_volume": "100" }
+    },
+    {
+      "id": "reverb", "label": "Reverb (Echo)", "group": "Sound",
+      "choices": [
+        { "label": "On", "set": { "reverb": "1" } },
+        { "label": "Off", "set": { "reverb": "0" } }
+      ],
+      "defaults": { "reverb": "1" }
+    },
+    {
+      "id": "fastload", "label": "Fast Loading", "group": "Game",
+      "help": "Reads data at 16x disc speed. Music and movies still stream in real time.",
+      "choices": [
+        { "label": "On", "set": { "fast_load": "1" } },
+        { "label": "Off (original)", "set": { "fast_load": "0" } }
+      ],
+      "defaults": { "fast_load": "1" }
+    },
+    {
+      "id": "logos", "label": "Intro Logos", "group": "Game",
+      "choices": [
+        { "label": "Skip", "set": { "skip_logos": "1" } },
+        { "label": "Show", "set": { "skip_logos": "0" } }
+      ],
+      "defaults": { "skip_logos": "1" }
+    },
+    {
+      "id": "movies", "label": "Intro Movies", "group": "Game",
+      "choices": [
+        { "label": "Play", "set": { "movies": "1" } },
+        { "label": "Skip", "set": { "movies": "0" } }
+      ],
+      "defaults": { "movies": "1" }
+    },
+    {
+      "id": "pause", "label": "Pause in Background", "group": "Game",
+      "choices": [
+        { "label": "On", "set": { "pause_unfocused": "1" } },
+        { "label": "Off", "set": { "pause_unfocused": "0" } }
+      ],
+      "defaults": { "pause_unfocused": "1" }
+    },
+    {
+      "id": "player2", "label": "Player 2 Gamepad", "group": "Game",
+      "help": "A second gamepad plays as controller 2.",
+      "choices": [
+        { "label": "On", "set": { "player2": "1" } },
+        { "label": "Off", "set": { "player2": "0" } }
+      ],
+      "defaults": { "player2": "1" }
+    }
+  ],
+  "saves": ["{data}/memcard1.mcd", "{data}/airgiz.ini"],
   "folders": {
     "saves": [
       { "path": "{data}" }
