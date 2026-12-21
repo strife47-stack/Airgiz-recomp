@@ -38,8 +38,13 @@ static const struct { const char *mod, *file; } PROGRAMS[] = {
 #define NPROG 6
 #include "hooks_table.h"   /* generated from tools/hooks.txt */
 
+static int interactive;
+static void finish_pause(void) {
+    if (!interactive) return;
+    printf("\nPress Enter to close this window.\n"); fflush(stdout); (void)getchar();
+}
 static void progress(double f, const char *text) { printf("progress %.2f %s\n", f, text); fflush(stdout); }
-static int fail(const char *msg) { fprintf(stderr, "setup failed: %s\n", msg); printf("error %s\n", msg); fflush(stdout); return 1; }
+static int fail(const char *msg) { fprintf(stderr, "setup failed: %s\n", msg); printf("error %s\n", msg); fflush(stdout); finish_pause(); return 1; }
 
 static void exe_dir(char *out, size_t n) {
 #ifdef _WIN32
@@ -88,8 +93,25 @@ int main(int argc, char **argv) {
         if (!strncmp(argv[i], "--data-dir=", 11)) data = argv[i] + 11;
         else disc_arg = argv[i];
     }
-    if (!disc_arg) { fprintf(stderr, "usage: airgiz-setup <disc .bin or .cue> [--data-dir=<folder>]\n"); return 2; }
     char here[1024]; exe_dir(here, sizeof here);
+    /* double-clicked (not run by the launcher): keep the window open at the end */
+    interactive = !getenv("RECOMPLAUNCHER") && argc <= 2;
+    static char found[1400];
+    if (!disc_arg) {   /* no disc given: look for a .cue, then a .bin, next to this program */
+        for (int pass = 0; pass < 2 && !disc_arg; pass++) {
+            DIR *d = opendir(here); struct dirent *e;
+            while (d && (e = readdir(d))) {
+                size_t l = strlen(e->d_name);
+                const char *ext = l > 4 ? e->d_name + l - 4 : "";
+                if (pass == 0 ? (!strcmp(ext, ".cue") || !strcmp(ext, ".CUE")) : (!strcmp(ext, ".bin") || !strcmp(ext, ".BIN"))) {
+                    snprintf(found, sizeof found, "%s%s", here, e->d_name); disc_arg = found; break;
+                }
+            }
+            if (d) closedir(d);
+        }
+        if (!disc_arg) return fail("no disc image found. Put your .bin/.cue next to airgiz-setup.exe, or drag it onto airgiz-setup.exe");
+        printf("Using %s\n", disc_arg);
+    }
     char datadir[1024];
     if (data && *data) { snprintf(datadir, sizeof datadir, "%s", data); MKDIR(datadir); }
     else snprintf(datadir, sizeof datadir, "%s", here);
@@ -121,7 +143,7 @@ int main(int argc, char **argv) {
     {   FILE *f = fopen(stampf, "r"); char old[64] = "";
         if (f) { if (!fgets(old, sizeof old, f)) old[0] = 0; fclose(f); }
         FILE *g = fopen(dll, "rb");
-        if (g) { fclose(g); if (!strncmp(old, stamp, 16)) { progress(1.0, "Already built"); puts("Already built"); return 0; } }
+        if (g) { fclose(g); if (!strncmp(old, stamp, 16)) { progress(1.0, "Already built"); puts("Already built"); finish_pause(); return 0; } }
     }
 
     /* recompile each program to C */
@@ -183,5 +205,7 @@ int main(int argc, char **argv) {
     for (int k = 0; k < NPROG; k++) { char dir[1200]; snprintf(dir, sizeof dir, "%s/%s", gen, PROGRAMS[k].mod); remove_dir(dir); }
     rmdir(gen);
     progress(1.0, "Done");
+    if (interactive) printf("\nThe game is ready: start airgiz.exe.\n");
+    finish_pause();
     return 0;
 }
