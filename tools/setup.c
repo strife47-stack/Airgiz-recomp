@@ -56,23 +56,12 @@ static void exe_dir(char *out, size_t n) {
     if (s) s[1] = 0; else strcpy(out, "./");
 }
 
-/* a .cue names its .bin: use that file, next to the .cue */
-static void resolve_disc(const char *in, char *out, size_t n) {
-    snprintf(out, n, "%s", in);
-    size_t l = strlen(in);
-    if (l < 4 || (strcmp(in + l - 4, ".cue") && strcmp(in + l - 4, ".CUE"))) return;
-    FILE *f = fopen(in, "r"); if (!f) return;
-    char line[1024];
-    while (fgets(line, sizeof line, f)) {
-        char *q1 = strchr(line, '"'), *q2 = q1 ? strchr(q1 + 1, '"') : NULL;
-        if (strncmp(line, "FILE", 4) || !q1 || !q2) continue;
-        *q2 = 0;
-        char dir[1024]; snprintf(dir, sizeof dir, "%s", in);
-        char *s1 = strrchr(dir, '/'), *s2 = strrchr(dir, '\\'), *s = s1 > s2 ? s1 : s2;
-        if (s) { s[1] = 0; snprintf(out, n, "%s%s", dir, q1 + 1); } else snprintf(out, n, "%s", q1 + 1);
-        break;
-    }
-    fclose(f);
+/* Under RecompLauncher: a disc it should ask for again. Easy Setup reopens the
+ * disc row with this reason instead of showing a failed setup. */
+static int launched;
+static int wrong_disc(const char *msg) {
+    if (launched) printf("wrong-input game %s\n", msg);
+    return fail(msg);
 }
 
 static uint64_t fnv(uint64_t h, const uint8_t *p, size_t n) { while (n--) { h ^= *p++; h *= 1099511628211ull; } return h; }
@@ -86,6 +75,45 @@ static void remove_dir(const char *dir) {
 
 static void tcc_error(void *opaque, const char *msg) { (void)opaque; fprintf(stderr, "%s\n", msg); }
 
+/* A run that was stopped (the launcher ends the whole process tree on Cancel)
+ * leaves its generated C and half-written game.dll behind. Clear them first,
+ * so stale files are never compiled into the next build. */
+static void clear_leftover_run(const char *datadir) {
+    char gen[1100], dir[1200], tmpdll[1200];
+    snprintf(gen, sizeof gen, "%sbuild-tmp", datadir);
+    for (int k = 0; k < NPROG; k++) { snprintf(dir, sizeof dir, "%s/%s", gen, PROGRAMS[k].mod); remove_dir(dir); }
+    rmdir(gen);
+    snprintf(tmpdll, sizeof tmpdll, "%s%s.tmp", datadir, DLLNAME);
+    remove(tmpdll);
+}
+
+/* game.stamp is "<disc fingerprint>\n<SETUP_VERSION>\n". The second line says
+ * which setup built game.dll, so a new release with the same setup can tell
+ * the build is current without reading the disc again. */
+static int build_is_current(const char *datadir) {
+    char dll[1200], stampf[1200], line[64] = "", ver[64] = "";
+    snprintf(dll, sizeof dll, "%s%s", datadir, DLLNAME);
+    snprintf(stampf, sizeof stampf, "%sgame.stamp", datadir);
+    FILE *g = fopen(dll, "rb");
+    if (!g) return 0;
+    fclose(g);
+    FILE *f = fopen(stampf, "r");
+    if (!f) return 0;
+    if (!fgets(line, sizeof line, f) || !fgets(ver, sizeof ver, f)) ver[0] = 0;
+    fclose(f);
+    ver[strcspn(ver, "\r\n")] = 0;
+    return !strcmp(ver, SETUP_VERSION);
+}
+
+static void write_stamp(const char *stampf, const char *stamp) {
+    FILE *f = fopen(stampf, "w");
+    if (!f) return;
+    fprintf(f, "%s\n%s\n", stamp, SETUP_VERSION);
+    fclose(f);
+}
+
+static int already_built(void) { progress(1.0, "Already built"); puts("Already built"); finish_pause(); return 0; }
+
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     const char *disc_arg = NULL, *data = NULL;
@@ -96,6 +124,7 @@ int main(int argc, char **argv) {
     char here[1024]; exe_dir(here, sizeof here);
     /* double-clicked (not run by the launcher): keep the window open at the end */
     interactive = !getenv("RECOMPLAUNCHER") && argc <= 2;
+    launched = getenv("RECOMPLAUNCHER") != NULL;
     static char found[1400];
     if (!disc_arg) {   /* no disc given: look for a .cue, then a .bin, next to this program */
         for (int pass = 0; pass < 2 && !disc_arg; pass++) {
@@ -117,14 +146,19 @@ int main(int argc, char **argv) {
     else snprintf(datadir, sizeof datadir, "%s", here);
     size_t dl = strlen(datadir);
     if (dl && datadir[dl - 1] != '/' && datadir[dl - 1] != '\\') strcat(datadir, "/");
+    clear_leftover_run(datadir);
 
     progress(0.02, "Reading your disc");
-    char disc[1024]; resolve_disc(disc_arg, disc, sizeof disc);
-    if (!disc_open(disc)) return fail("can't open the disc image");
+    if (!disc_open(disc_arg)) {
+        /* The launcher runs setup again after every new release. When this
+         * setup already built game.dll, the disc isn't needed again. */
+        if (launched && build_is_current(datadir)) return already_built();
+        return wrong_disc("can't open the disc image. Pick your .bin or .cue again.");
+    }
     static uint8_t cnf[2048];
     uint32_t cn = disc_load_file("SYSTEM.CNF", cnf, sizeof cnf - 1);
     if (!cn || !strstr((char *)cnf, "SLUS_008.09"))
-        return fail("this isn't Ehrgeiz - God Bless the Ring (USA), serial SLUS-00809");
+        return wrong_disc("this isn't Ehrgeiz - God Bless the Ring (USA), serial SLUS-00809");
 
     /* load the programs and fingerprint them */
     static uint8_t *prog[NPROG]; static uint32_t plen[NPROG];
@@ -132,7 +166,7 @@ int main(int argc, char **argv) {
     for (int k = 0; k < NPROG; k++) {
         prog[k] = malloc(4u << 20);
         plen[k] = disc_load_file(PROGRAMS[k].file, prog[k], 4u << 20);
-        if (!plen[k]) return fail("a game program is missing from the disc image");
+        if (!plen[k]) return wrong_disc("a game program is missing from the disc image");
         h = fnv(h, prog[k], plen[k]);
     }
     char stamp[32]; snprintf(stamp, sizeof stamp, "%016llx", (unsigned long long)h);
@@ -143,7 +177,7 @@ int main(int argc, char **argv) {
     {   FILE *f = fopen(stampf, "r"); char old[64] = "";
         if (f) { if (!fgets(old, sizeof old, f)) old[0] = 0; fclose(f); }
         FILE *g = fopen(dll, "rb");
-        if (g) { fclose(g); if (!strncmp(old, stamp, 16)) { progress(1.0, "Already built"); puts("Already built"); finish_pause(); return 0; } }
+        if (g) { fclose(g); if (!strncmp(old, stamp, 16)) { write_stamp(stampf, stamp); return already_built(); } }
     }
 
     /* recompile each program to C */
@@ -196,10 +230,11 @@ int main(int argc, char **argv) {
     remove(tmpdll);
     if (tcc_output_file(s, tmpdll) < 0) return fail("linking failed");
     tcc_delete(s);
+    remove(stampf);   /* a run cut short between here and the stamp never looks finished */
     remove(dll);
     if (rename(tmpdll, dll)) return fail("can't write game.dll");
     { char def[1200]; snprintf(def, sizeof def, "%sgame.def", datadir); remove(def); }
-    FILE *f = fopen(stampf, "w"); if (f) { fprintf(f, "%s\n", stamp); fclose(f); }
+    write_stamp(stampf, stamp);
 
     /* the generated C is the game's code: don't leave it lying around */
     for (int k = 0; k < NPROG; k++) { char dir[1200]; snprintf(dir, sizeof dir, "%s/%s", gen, PROGRAMS[k].mod); remove_dir(dir); }

@@ -7,8 +7,31 @@
 
 static FILE *disc;
 
+/* A .cue names its .bin: use that file, next to the .cue. Launchers pass the
+ * .cue when the player picks it, so the game and setup both read it here. */
+static void resolve_cue(const char *in, char *out, size_t n) {
+    snprintf(out, n, "%s", in);
+    size_t l = strlen(in);
+    if (l < 4 || strcasecmp(in + l - 4, ".cue")) return;
+    FILE *f = fopen(in, "r");
+    if (!f) return;
+    char line[1024];
+    while (fgets(line, sizeof line, f)) {
+        char *q1 = strchr(line, '"'), *q2 = q1 ? strchr(q1 + 1, '"') : NULL;
+        if (strncmp(line, "FILE", 4) || !q1 || !q2) continue;
+        *q2 = 0;
+        char dir[1024]; snprintf(dir, sizeof dir, "%s", in);
+        char *s1 = strrchr(dir, '/'), *s2 = strrchr(dir, '\\'), *s = s1 > s2 ? s1 : s2;
+        if (s) { s[1] = 0; snprintf(out, n, "%s%s", dir, q1 + 1); } else snprintf(out, n, "%s", q1 + 1);
+        break;
+    }
+    fclose(f);
+}
+
 int disc_open(const char *path) {
-    disc = fopen(path, "rb");
+    char bin[1400];
+    resolve_cue(path, bin, sizeof bin);
+    disc = fopen(bin, "rb");
     return disc != NULL;
 }
 
