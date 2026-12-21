@@ -456,7 +456,7 @@ static void centre(const Job *j, int *cx, int *cy) {
 }
 static int lerpi(int a, int b, float t) { return a + (int)((float)(b - a) * t + (b >= a ? 0.5f : -0.5f)); }
 
-int gl_build_interp(float t) {
+int gl_build_interp(float t, int dx, int dy, int dw, int dh) {
     if (!gl_frame_interp || fj_frames < 2 || !fj_nlast || !fj_nprev || !tex_i) return 0;
     static KeyIdx *kp; static Job *out; static unsigned char *used;
     if (!kp) { kp = malloc(sizeof(KeyIdx) * FJ_MAX); out = malloc(sizeof(Job) * FJ_MAX); used = malloc(FJ_MAX); }
@@ -492,10 +492,12 @@ int gl_build_interp(float t) {
     { static int dbg = -1; if (dbg < 0) dbg = getenv("AIRGIZ_INTERPDBG") != NULL;
       if (dbg) { static int n; if (n++ % 60 == 0) fprintf(stderr, "[interp] %d prims, %d matched, %d moving\n", fj_nlast, matched, moved); } }
     /* start from the newest frame, then redraw everything at the blended positions */
+    /* copy only the visible picture (not all of video memory: 32 MB at 4x) */
     p_glBindFramebuffer(GL_FRAMEBUFFER, fbo_i);
-    p_glViewport(0, 0, hiW, hiH);
+    p_glViewport(dx * S, dy * S, dw * S, dh * S);
     p_glDisable(GL_BLEND); p_glDisable(GL_SCISSOR_TEST);
-    blit(tex_hi, 0, 1, 1, 0, 0, 0);
+    blit(tex_hi, dx / 1024.0f, (dy + dh) / 512.0f, (dx + dw) / 1024.0f, dy / 512.0f, 0, 0);
+    p_glViewport(0, 0, hiW, hiH);
     flush_verts();
     render_list(out, fj_nlast, 1);
     return 1;

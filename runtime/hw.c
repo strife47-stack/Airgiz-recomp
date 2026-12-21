@@ -52,6 +52,9 @@ static void pace_frame(void) {
     }
 }
 
+/* how far real time is ahead of the game's schedule (positive = running late) */
+int64_t psx_lateness_ns(void) { return (int64_t)real_ns() - (int64_t)(real_start_ns + (uint64_t)frame_count * VBLANK_NS); }
+
 /* restart real-time pacing from now (after a pause) */
 void psx_resync_clock(void) { real_start_ns = real_ns() - (uint64_t)frame_count * VBLANK_NS; }
 

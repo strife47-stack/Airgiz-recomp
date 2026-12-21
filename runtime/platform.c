@@ -469,8 +469,12 @@ static void render_gl(int with_menu) {
     if (!hi) gpu_frame_rgb(frame_rgb, &w, &h);
     if (with_menu) menu_draw();
     /* 120 fps: show the blended in-between frame now, the real one half a frame later */
-    { extern int psx_unthrottled; extern int gl_build_interp(float); extern void gl_present_interp(int);
-      if (hi && !with_menu && airgiz_settings.frame_interp && !psx_unthrottled && gl_build_interp(0.5f)) {
+    { extern int psx_unthrottled; extern int gl_build_interp(float, int, int, int, int); extern void gl_present_interp(int);
+      extern int64_t psx_lateness_ns(void);
+      /* in busy scenes, if the game is running late, skip the in-between frame so 120 fps never slows the game down */
+      static int force = -1; if (force < 0) force = getenv("AIRGIZ_INTERP_FORCE") != NULL;   /* testing */
+      int late = !force && psx_lateness_ns() > 2000000;
+      if (hi && !with_menu && airgiz_settings.frame_interp && !psx_unthrottled && !late && gl_build_interp(0.5f, dx, dy, dw, dh)) {
           Uint64 t0 = SDL_GetPerformanceCounter(), f = SDL_GetPerformanceFrequency();
           gl_present_interp(1);
           { const char *d = getenv("AIRGIZ_SCREENSHOTS"); const char *e = getenv("AIRGIZ_SCREENSHOT_EVERY");
