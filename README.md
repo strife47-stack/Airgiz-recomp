@@ -79,7 +79,7 @@ Your disc should match the known good dump: `Ehrgeiz - God Bless the Ring (USA).
   - `mdec.c`: movies
   - `platform.c`: window, input and settings menu
 - **Renderer**: every draw is rendered at native 1x on the CPU, so the PlayStation's video memory stays exact for effects that read it back. At higher resolutions, the same draws are replayed on the GPU. There, the PlayStation's video memory is a 16-bit integer texture, and palettes, texture windows, blend modes and mask bits run in the shader.
-- **Launcher builds**: releases ship `airgiz.exe`, `airgiz-setup.exe` and the small [TinyCC](https://bellard.org/tcc/) compiler. Setup reads the player's disc, recompiles it, and compiles the result into `game.dll`, which `airgiz.exe` loads at start (`launcher/recomplauncher.json`).
+- **Launcher builds**: releases ship `airgiz.exe`, `airgiz-setup.exe` and the small [TinyCC](https://bellard.org/tcc/) compiler. Setup reads the player's disc, recompiles it, and compiles the result into `game.dll`, which `airgiz.exe` loads at start (`recomplauncher.json`).
 - **Hooks**: `tools/hooks.txt` lets runtime code take over game functions (the movie player, the error screen).
 - **Interpreter**: `runtime/interp.c` is a fallback MIPS interpreter for code the game loads into RAM at run time (practice mode uses one).
 

@@ -76,5 +76,5 @@ release-windows: $(WIN_REL_OBJ) build/hooks_table.h build/res/game.o build/res/s
 	cp $(TCC_SRC)/x86_64-win32-libtcc1.a $(REL)/tcc/lib/libtcc1.a
 	cp $(TCC_SRC)/win32/lib/*.def $(REL)/tcc/lib/
 	cp $(TCC_SRC)/COPYING $(REL)/tcc/COPYING-TinyCC.txt
-	cp launcher/recomplauncher.json launcher/README-PLAYERS.txt $(REL)/
+	cp recomplauncher.json launcher/README-PLAYERS.txt $(REL)/
 	cd build/release && rm -f Airgiz-recomp-v$(VERSION)-Windows-x64.zip && zip -qr Airgiz-recomp-v$(VERSION)-Windows-x64.zip Airgiz-recomp
